@@ -1,0 +1,6 @@
+{"format": "classclass-world", "version": 1, "name": "assets",
+  "maps": [
+    {"map": "house1", "x": 0, "y": 0, "width": 320, "height": 240},
+    {"map": "house1-room2", "x": 368, "y": 0, "width": 320, "height": 240}
+  ]
+}

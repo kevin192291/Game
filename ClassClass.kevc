@@ -1,0 +1,72 @@
+{
+  "compiler": {
+    "debugOptimization": "-O0",
+    "defines": [],
+    "flags": [
+      "-Wall",
+      "-Wextra"
+    ],
+    "includeDirs": [],
+    "releaseOptimization": "-O2"
+  },
+  "excludedSources": [],
+  "kevcFormat": 1,
+  "kind": "cpp-cmake",
+  "linker": {
+    "dirs": [],
+    "flags": [],
+    "libraries": [],
+    "staticRuntime": false
+  },
+  "name": "ClassClass",
+  "outputName": "",
+  "ownsTarget": true,
+  "packages": [
+    {
+      "components": [
+        "Graphics",
+        "Audio",
+        "Network",
+        "Window",
+        "System"
+      ],
+      "name": "SFML",
+      "source": "cmake",
+      "targets": [
+        "SFML::Graphics",
+        "SFML::Audio",
+        "SFML::Network",
+        "SFML::Window",
+        "SFML::System"
+      ],
+      "version": "3"
+    },
+    {
+      "name": "nlohmann_json",
+      "source": "system",
+      "targets": []
+    }
+  ],
+  "sources": [
+    "src/IMovementSource.hpp",
+    "src/KeyboardMovement.hpp",
+    "src/MapData.hpp",
+    "src/MapLoader.hpp",
+    "src/TileFlags.hpp",
+    "src/TileMap.hpp",
+    "src/actor.hpp",
+    "src/direction.hpp",
+    "src/hero.hpp",
+    "src/main.cpp",
+    "src/monster.hpp",
+    "src/tile.hpp"
+  ],
+  "standard": "20",
+  "targetName": "classclass",
+  "targetType": "console",
+  "ui": {
+    "panels": {
+      "debug": false
+    }
+  }
+}
