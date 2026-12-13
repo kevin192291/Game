@@ -706,7 +706,9 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(ws.folder, self.dir)
         self.assertEqual(self.win.tab_bar.tabText(0), f'World ({self.dir.name})')
         world = json.loads((self.dir / 'world.json').read_text())   # written when the project opened
-        self.assertEqual(world['maps'], [{'map': 'house1', 'x': 0, 'y': 0, 'width': 320, 'height': 240}])
+        self.assertEqual((world['cell_width'], world['cell_height']), (320, 240))   # house1's size: one screen
+        self.assertEqual(world['maps'], [{'map': 'house1', 'x': 0, 'y': 0, 'width': 320, 'height': 240,
+                                          'col': 0, 'row': 0}])
         self.make_overworld()
         ws.rescan()                                              # what the folder watcher does
         names = [name for name, _ in ws.maps()]
@@ -844,13 +846,13 @@ class EditorTests(unittest.TestCase):
         self.assertFalse(self.win.act_check_doors.isEnabled())   # map actions are off in the World
         self.assertIs(self.s.undo_group.activeStack(), ws.world_undo)
         self.assertEqual(sorted(world.items_by_name), ['house1', 'overworld'])
-        self.assertEqual(world.items_by_name['overworld'].pos().y(), 240 + 48)   # placed below house1
+        self.assertEqual(world.items_by_name['overworld'].pos().y(), 480)   # in a free cell, a row below house1
         world.grab()                                             # renders maps, seams, links and names
         item = world.items_by_name['overworld']
         world.snapping = True
-        item.setPos(330, 7)                                      # dropped near house1's right edge...
+        item.setPos(330, 7)                                      # dropped near the cell right of house1...
         world.snapping = False
-        self.assertEqual((item.pos().x(), item.pos().y()), (320, 0))   # ...snaps against it
+        self.assertEqual((item.pos().x(), item.pos().y()), (320, 0))   # ...snaps into it
         world.moved(item)
         saved = {m['map']: (m['x'], m['y']) for m in json.loads((self.dir / 'world.json').read_text())['maps']}
         self.assertEqual(saved, {'house1': (0, 0), 'overworld': (320, 0)})
@@ -858,13 +860,208 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(len(seams(ws.placements())), 1)
         world.grab()
         self.win.act_undo.trigger()                              # world moves have their own undo
-        self.assertEqual(item.pos().y(), 288)
+        self.assertEqual(item.pos().y(), 480)
         saved = {m['map']: (m['x'], m['y']) for m in json.loads((self.dir / 'world.json').read_text())['maps']}
-        self.assertEqual(saved['overworld'], (0, 288))
+        self.assertEqual(saved['overworld'], (0, 480))
         world.openRequested.emit(self.dir / 'overworld.json')    # what double-clicking a map does
         self.assertFalse(self.win.in_world)
         self.assertEqual(self.s.path, self.dir / 'overworld.json')
         self.assertTrue(self.win.act_check_doors.isEnabled())
+
+    def test_world_grid(self):
+        from mapeditor.model.project import seams
+        self.make_overworld()                                    # 480 x 320 px: 2 x 2 cells of 320 x 240
+        ws, world = self.win.workspace, self.win.world
+        ws.rescan()
+        self.win.act_world.trigger()
+        item = world.items_by_name['overworld']
+
+        def saved():
+            data = json.loads((self.dir / 'world.json').read_text())
+            return {m['map']: (m['x'], m['y'], m.get('col'), m.get('row')) for m in data['maps']}
+
+        self.assertEqual(saved()['overworld'], (0, 480, 0, 2))
+        self.assertEqual(world.cell_of(item), (0, 2))
+        self.assertIn('2 x 2 cells', item.toolTip())
+        world.snapping = True
+        item.setPos(500, 200)                                    # a drag snaps cell to cell
+        world.snapping = False
+        self.assertEqual((item.pos().x(), item.pos().y()), (640, 240))
+        world.moved(item)
+        self.assertEqual(saved()['overworld'], (640, 240, 2, 1))
+
+        # A map off the grid (an old world.json, or Shift-dragged): no col/row; Snap All puts it in a free cell.
+        ws.move_map('overworld', 170, 30)
+        self.assertIsNone(world.cell_of(item))
+        self.assertEqual(saved()['overworld'], (170, 30, None, None))
+        world.grab()                                             # orange border, "off grid" tag, the note at the top
+        self.win.act_snap_all.trigger()
+        self.assertEqual(saved()['overworld'], (320, 0, 1, 0))  # (0, 0) is house1's
+        self.assertEqual(self.win.statusBar().currentMessage(), 'Moved 1 map onto the grid (Ctrl+Z puts them back).')
+        self.assertEqual(len(seams(ws.placements())), 1)         # now house1's neighbour
+        self.win.act_undo.trigger()
+        self.assertEqual(saved()['overworld'], (170, 30, None, None))
+        self.win.act_redo.trigger()
+
+        # A new cell size: maps keep their col and row.
+        ws.set_cell((256, 224))
+        data = json.loads((self.dir / 'world.json').read_text())
+        self.assertEqual((data['cell_width'], data['cell_height']), (256, 224))
+        self.assertEqual(saved(), {'house1': (0, 0, 0, 0), 'overworld': (256, 0, 1, 0)})
+        self.win.act_undo.trigger()
+        self.assertEqual(ws.cell(), (320, 240))
+        self.assertEqual(saved()['overworld'], (320, 0, 1, 0))
+
+        # Hovering an empty cell highlights it; double-clicking it asks for a new map there.
+        world.fit()
+        self.pump()
+        west = world.mapFromScene(-160, 120)                     # the middle of cell (-1, 0)
+        QApplication.sendEvent(world.viewport(), QMouseEvent(QEvent.MouseMove, west, Qt.NoButton, Qt.NoButton,
+                                                             Qt.NoModifier))
+        self.assertEqual(world.hover_cell, (-1, 0))
+        world.grab()
+        on_house1 = world.mapFromScene(160, 120)
+        QApplication.sendEvent(world.viewport(), QMouseEvent(QEvent.MouseMove, on_house1, Qt.NoButton, Qt.NoButton,
+                                                             Qt.NoModifier))
+        self.assertIsNone(world.hover_cell)                      # not an empty cell
+        asked = []
+        world.newMapRequested.disconnect(self.win.new_map_at)
+        world.newMapRequested.connect(lambda col, row: asked.append((col, row)))
+        QTest.mouseDClick(world.viewport(), Qt.LeftButton, Qt.NoModifier, west)
+        self.assertEqual(asked, [(-1, 0)])
+
+        def name_it(d):
+            self.assertEqual(d.windowTitle(), 'New Map in Cell (-1, 0)')
+            self.assertEqual((d.width.value(), d.height.value()), (20, 15))   # fills the cell
+            d.name.setText('west')
+            d._accept()
+
+        self.run_dialog(lambda: self.win.new_map_at(-1, 0), name_it)
+        self.assertEqual(self.s.path, self.dir / 'west.json')
+        self.assertEqual(saved()['west'], (-320, 0, -1, 0))
+        self.assertIn(('west', 'house1', 0, 0, 0, 240), seams(ws.placements()))
+        self.win.act_world.trigger()
+        world.scale(0.01, 0.01)                                  # far out: no grid lines or labels
+        world.grab()
+
+    def fake_trash(self, works=True):
+        """Swap the system trash for a folder in the test directory (a real trash would get our test files)."""
+        from unittest import mock
+        trash = self.dir / '.trash'
+        trash.mkdir(exist_ok=True)
+
+        def move(path):
+            if works:
+                Path(path).rename(trash / Path(path).name)
+            return works
+
+        patcher = mock.patch('mapeditor.ui.workspace.move_to_trash', side_effect=move)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return trash
+
+    def world_maps(self):
+        return {m['map']: (m['x'], m['y']) for m in json.loads((self.dir / 'world.json').read_text())['maps']}
+
+    def test_delete_map(self):
+        door, back, overworld = self.make_pair()                 # house1 <-> overworld; overworld's side is unsaved
+        house1 = self.s.tab_for(self.dir / 'house1.json')
+        ws, world = self.win.workspace, self.win.world
+        trash = self.fake_trash()
+        path = self.dir / 'overworld.json'
+        on_disk = path.read_bytes()
+        ws.rescan()                                              # what the folder watcher does
+        self.win.act_world.trigger()
+        where = self.world_maps()['overworld']
+        self.assertEqual(ws.delete_map(path), 'overworld is open: close its tab first.')   # the window does that
+
+        # Delete on the selected map asks first. Cancel leaves everything alone.
+        world.items_by_name['overworld'].setSelected(True)
+        asked = []
+
+        def cancel(d):
+            asked.append((d.text(), d.informativeText()))
+            d.reject()
+
+        self.run_dialog(lambda: QTest.keyClick(world, Qt.Key_Delete), cancel)
+        question, details = asked[0]
+        self.assertEqual(question, 'Delete the map overworld?')
+        self.assertIn('overworld.json goes to the trash', details)
+        self.assertIn('Its unsaved changes are lost.', details)          # the door back made by make_pair
+        self.assertIn('1 door on other maps leads here.', details)
+        self.assertIn('house1: door_to_overworld', details)
+        self.assertTrue(path.is_file())
+        self.assertIs(self.s.tab_for(path), overworld)
+
+        def delete(d):
+            next(b for b in d.buttons() if b.text() == 'Delete Map').click()
+
+        self.run_dialog(lambda: world.deleteRequested.emit(path), delete)   # right-click > Delete overworld...
+        self.assertFalse(path.exists())
+        self.assertEqual((trash / 'overworld.json').read_bytes(), on_disk)
+        self.assertIsNone(self.s.tab_for(path))                         # its tab is closed
+        self.assertNotIn('overworld', world.items_by_name)
+        self.assertNotIn('overworld', self.world_maps())
+        self.assertNotIn('overworld', [name for name, _ in ws.maps()])
+        self.assertEqual(ws.link_for(house1, door).status, 'broken')    # house1's door now leads nowhere
+        self.assertEqual(self.win.statusBar().currentMessage(),
+                         'Deleted overworld: overworld.json is in the trash. Ctrl+Z brings it back.')
+        self.assertTrue(self.win.in_world)
+        world.grab()                                                    # the broken door's red dot
+
+        self.win.act_undo.trigger()                                     # the file and its cell come back
+        self.assertEqual(path.read_bytes(), on_disk)
+        self.assertEqual(self.world_maps()['overworld'], where)
+        self.assertIn('overworld', world.items_by_name)
+        self.assertEqual(ws.link_for(house1, door).status, 'no_back')   # the unsaved door back is gone
+        self.win.act_redo.trigger()
+        self.assertFalse(path.exists())
+        self.assertNotIn('overworld', self.world_maps())
+        self.win.act_undo.trigger()
+        self.assertTrue(path.is_file())
+
+    def test_delete_map_without_a_trash(self):
+        self.make_overworld()
+        self.win.workspace.rescan()
+        self.fake_trash(works=False)
+        path = self.dir / 'overworld.json'
+        answers = []
+        original = QMessageBox.question
+        QMessageBox.question = lambda *a: answers.pop(0)
+        self.addCleanup(setattr, QMessageBox, 'question', original)
+
+        def delete(d):
+            next(b for b in d.buttons() if b.text() == 'Delete Map').click()
+
+        answers.append(QMessageBox.Cancel)                              # "Delete it for good?" No.
+        self.run_dialog(lambda: self.win.delete_map(path), delete)
+        self.assertTrue(path.is_file())
+        self.assertEqual(self.win.workspace.world_undo.count(), 0)     # nothing to undo
+        answers.append(QMessageBox.Yes)
+        self.run_dialog(lambda: self.win.delete_map(path), delete)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.win.statusBar().currentMessage(),
+                         'Deleted overworld. Ctrl+Z brings it back until you close the editor.')
+        self.win.act_undo.trigger()
+        self.assertTrue(path.is_file())
+
+    def test_delete_the_map_on_screen(self):
+        """World > Delete Map with a map tab on screen deletes that map; it's the only tab, so an untitled one stays."""
+        self.fake_trash()
+        path = self.dir / 'house1.json'
+        self.assertEqual(self.s.path, path)
+
+        def delete(d):
+            next(b for b in d.buttons() if b.text() == 'Delete Map').click()
+
+        self.run_dialog(self.win.act_delete_map.trigger, delete)
+        self.assertFalse(path.exists())
+        self.assertEqual(len(self.s.tabs), 1)
+        self.assertIsNone(self.s.path)
+        self.assertTrue(self.win.in_world)
+        self.assertEqual(self.world_maps(), {})
+        self.win.act_delete_map.trigger()                               # nothing selected in the World
+        self.assertIn('Select a map in the World tab', self.win.statusBar().currentMessage())
 
     def stack_widget(self):
         return self.win.stack.currentWidget()

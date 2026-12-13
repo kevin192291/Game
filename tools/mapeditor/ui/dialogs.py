@@ -1,4 +1,4 @@
-"""Dialogs: new map, map properties, C++ export, keyboard shortcuts."""
+"""Dialogs: new map, map properties, grid cell size, C++ export, keyboard shortcuts."""
 from __future__ import annotations
 
 import re
@@ -6,13 +6,14 @@ from pathlib import Path
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QFont, QGuiApplication, QIcon, QImageReader
-from PyQt5.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-                             QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-                             QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                             QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+                             QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..model.cpp import IDENTIFIER, level_snippet, parse_tile_names, used_pairs
 from ..model.document import MAX_CELLS, MAX_TILE_SIZE
 from ..model.flags import describe
+from ..model.project import MAX_CELL
 from .commands import MapProperties
 
 IMAGE_FILTER = 'Images (*.png *.gif *.bmp *.jpg *.jpeg);;All files (*)'
@@ -132,6 +133,68 @@ class MapSettingsDialog(QDialog):
                                     'refers to. Continue?') != QMessageBox.Yes:
                 return
         self.accept()
+
+
+class CellSizeDialog(QDialog):
+    """World > Grid Cell Size: how big one cell of the world grid is, in pixels (one screen of the game)."""
+
+    def __init__(self, cell: tuple[int, int], map_sizes: dict[str, tuple[int, int]],
+                 tile: tuple[int, int] = (16, 16), parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle('Grid Cell Size')
+        self.tile = (max(1, tile[0]), max(1, tile[1]))
+        form = QFormLayout(self)
+        self.cell_w = _spin(1, MAX_CELL, cell[0])
+        self.cell_h = _spin(1, MAX_CELL, cell[1])
+        self.cell_w.setSingleStep(self.tile[0])
+        self.cell_h.setSingleStep(self.tile[1])
+        self.tiles = QLabel()
+        self.tiles.setObjectName('hint')
+        row = QHBoxLayout()
+        for widget in (self.cell_w, QLabel('x'), self.cell_h, QLabel('px'), self.tiles):
+            row.addWidget(widget)
+        row.addStretch(1)
+        form.addRow('Cell size', row)
+        by_size: dict[tuple[int, int], list[str]] = {}
+        for name, size in sorted(map_sizes.items(), key=lambda e: e[0].lower()):
+            by_size.setdefault(size, []).append(name)
+        if by_size:
+            self.same_as = QComboBox()
+            self.same_as.addItem('Pick a map size...', None)
+            for size, names in sorted(by_size.items(), key=lambda e: -len(e[1])):
+                shown = ', '.join(names[:3]) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
+                self.same_as.addItem(f'{size[0]} x {size[1]}  ({shown})', size)
+            self.same_as.activated.connect(self._pick_size)
+            form.addRow('Same as', self.same_as)
+        note = QLabel('One cell is one screen of the game. Maps on the grid keep their column and row; '
+                      'the game finds a map by its "col" and "row" in world.json.')
+        note.setObjectName('hint')
+        note.setWordWrap(True)
+        form.addRow(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        self.cell_w.valueChanged.connect(self._show_tiles)
+        self.cell_h.valueChanged.connect(self._show_tiles)
+        self._show_tiles()
+        self.resize(460, self.sizeHint().height())
+
+    def _pick_size(self, index: int) -> None:
+        size = self.same_as.itemData(index)
+        if size:
+            self.cell_w.setValue(size[0])
+            self.cell_h.setValue(size[1])
+
+    def _show_tiles(self) -> None:
+        (tw, th), (w, h) = self.tile, self.cell()
+        if w % tw or h % th:
+            self.tiles.setText(f'not a whole number of {tw} x {th} px tiles')
+        else:
+            self.tiles.setText(f'= {w // tw} x {h // th} tiles')
+
+    def cell(self) -> tuple[int, int]:
+        return self.cell_w.value(), self.cell_h.value()
 
 
 class CppExportDialog(QDialog):
@@ -279,8 +342,12 @@ SHORTCUTS = [
                        ('Ctrl + Tab / Ctrl + Shift + Tab', 'Next / previous tab'), ('Ctrl + Shift + W', 'World tab'),
                        ('Ctrl + Z / Ctrl + Shift + Z', 'Undo / redo (in the tab on screen)')]),
     ('Map', [('A', 'Edit the animation of the selected tile'), ('Ctrl + Shift + N', 'New tile layer')]),
-    ('World tab', [('Drag a map', 'Move it (snaps to the grid and to other maps\' edges)'), ('Wheel', 'Zoom'),
-                   ('Drag empty space', 'Pan'), ('Double-click a map', 'Open it')]),
+    ('World tab', [('Drag a map', 'Move it to another cell of the grid'),
+                   ('Shift while dragging', 'Place it anywhere (snaps to tiles and to other maps\' edges)'),
+                   ('Double-click a map', 'Open it'), ('Double-click an empty cell', 'New map in that cell'),
+                   ('Delete', 'Delete the selected map (its file goes to the trash; Ctrl+Z brings it back)'),
+                   ('Right-click', 'New map here, delete a map, grid cell size, snap all maps to the grid'),
+                   ('Wheel', 'Zoom'), ('Drag empty space', 'Pan')]),
 ]
 
 

@@ -1,4 +1,5 @@
-"""Project panel: every map in the project folder. Double-click one to open it in a tab."""
+"""Project panel: every map in the project folder. Double-click one to open it in a tab; right-click
+to open or delete it."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +12,8 @@ from .icons import icon
 
 
 class ProjectPanel(QWidget):
-    openRequested = pyqtSignal(object)    # Path
+    openRequested = pyqtSignal(object)      # Path
+    deleteRequested = pyqtSignal(object)    # Path
 
     def __init__(self, session, workspace, new_map, show_world, parent=None) -> None:
         super().__init__(parent)
@@ -83,4 +85,5 @@ class ProjectPanel(QWidget):
             return
         menu = QMenu(self)
         menu.addAction(icon('open'), 'Open', lambda: self._open(item))
+        menu.addAction(icon('remove'), 'Delete...', lambda: self.deleteRequested.emit(Path(item.data(0, Qt.UserRole))))
         menu.exec_(self.tree.viewport().mapToGlobal(pos))

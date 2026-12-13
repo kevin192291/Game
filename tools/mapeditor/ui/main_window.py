@@ -154,7 +154,14 @@ class MainWindow(QMainWindow):
         self.act_next_tab = a('Next Tab', lambda: self.cycle_tab(1), ['Ctrl+Tab', 'Ctrl+PgDown'])
         self.act_prev_tab = a('Previous Tab', lambda: self.cycle_tab(-1), ['Ctrl+Shift+Tab', 'Ctrl+PgUp'])
         self.act_world = a('&World', self.show_world, 'Ctrl+Shift+W', 'world',
-                           'Every map in the project, stitched together')
+                           'Every map in the project, in a grid of screen-sized cells')
+        self.act_cell_size = a('Grid &Cell Size...', lambda: self._in_world(self.world.edit_cell_size), None, 'grid',
+                               'How big one cell of the world grid is (one screen of the game)')
+        self.act_snap_all = a('&Snap All Maps to Grid', lambda: self._in_world(self.world.snap_all), None, 'snap',
+                              'Move every map that is off the grid into the nearest free cell')
+        self.act_delete_map = a('&Delete Map...', lambda: self.delete_map(), None, 'remove',
+                                'Delete the map selected in the World (or the map on screen): its file goes to the '
+                                'trash')
         self.act_export = a('Export C++ snippet...', self.export_cpp)
         self.act_quit = a('&Quit', self.close, QKeySequence.Quit)
         self.act_undo = s.undo_group.createUndoAction(self, '&Undo')
@@ -252,6 +259,13 @@ class MainWindow(QMainWindow):
                      self.history_dock):
             panels.addAction(dock.toggleViewAction())
 
+        m = bar.addMenu('W&orld')
+        m.addAction(self.act_world)
+        m.addSeparator()
+        m.addActions([self.act_cell_size, self.act_snap_all])
+        m.addSeparator()
+        m.addAction(self.act_delete_map)
+
         m = bar.addMenu('&Map')
         m.addActions([self.act_map_props, self.act_animation, self.act_check_doors])
         m.addSeparator()
@@ -328,6 +342,9 @@ class MainWindow(QMainWindow):
         self.tab_bar.currentChanged.connect(self._on_tab_bar_changed)
         self.tab_bar.tabCloseRequested.connect(lambda i: i > 0 and self.close_tab(self.session.tabs[i - 1]))
         self.world.openRequested.connect(self.open_path)
+        self.world.newMapRequested.connect(self.new_map_at)
+        self.world.deleteRequested.connect(self.delete_map)
+        self.project_panel.deleteRequested.connect(self.delete_map)
         self.project_panel.openRequested.connect(self.open_path)
         self._sync_zoom_box(self.canvas.zoom)
         self._update_delete_action()
@@ -405,8 +422,16 @@ class MainWindow(QMainWindow):
         self._set_map_ui_enabled(False)
         self._sync_tabs()
         self._update_title()
-        self.statusBar().showMessage('World: drag maps to arrange them; maps whose edges touch (blue) are '
-                                     'neighbours. Double-click a map to open it.', 12000)
+        self.statusBar().showMessage('World: each square is one screen. Drag maps between cells. Double-click a map '
+                                     'to open it, or an empty cell to make a map there.', 12000)
+
+    def _in_world(self, action) -> None:
+        """Show the World tab, then do `action` there (so Ctrl+Z undoes it)."""
+        if self.workspace.project is None:
+            self.statusBar().showMessage('Open a project first (File > Open Project Folder).', 8000)
+            return
+        self.show_world()
+        action()
 
     def _set_map_ui_enabled(self, on: bool) -> None:
         for dock in self.map_docks:
@@ -873,17 +898,30 @@ class MainWindow(QMainWindow):
 
     def new_map(self) -> None:
         """A new map. In a project it gets a name and is saved in the project folder straight away."""
+        self._create_map()
+
+    def new_map_at(self, col: int, row: int) -> None:
+        """A new map that fills cell (col, row) of the world grid."""
+        if self.workspace.folder is not None:
+            self._create_map((col, row))
+
+    def _create_map(self, cell: tuple[int, int] | None = None) -> None:
         folder = self.workspace.folder
         base = self.session.doc
-        props = MapProperties(20, 15, base.tile_width or 16, base.tile_height or 16,
-                              base.tileset or self.default_tileset())
+        tw, th = base.tile_width or 16, base.tile_height or 16
+        width, height = 20, 15
+        if cell is not None:
+            cw, ch = self.workspace.cell()
+            width, height = max(1, cw // tw), max(1, ch // th)
+        props = MapProperties(width, height, tw, th, base.tileset or self.default_tileset())
         name = None
         if folder is not None:
             n = 1
             while (folder / f'map{n}.json').exists():
                 n += 1
             name = f'map{n}'
-        dialog = MapSettingsDialog('New Map', props, self._start_dir(), self, True, name=name, folder=folder)
+        title = 'New Map' if cell is None else f'New Map in Cell ({cell[0]}, {cell[1]})'
+        dialog = MapSettingsDialog(title, props, self._start_dir(), self, True, name=name, folder=folder)
         if not dialog.exec_():
             return
         p = dialog.result_properties()
@@ -893,6 +931,9 @@ class MainWindow(QMainWindow):
             self.show_tab(tab)
             return
         path = folder / f'{dialog.map_name()}.json'
+        if cell is not None:
+            cw, ch = self.workspace.cell()
+            self.workspace.reserve(self.workspace.name_of(path), cell[0] * cw, cell[1] * ch)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             save_map(doc, path)
@@ -901,7 +942,67 @@ class MainWindow(QMainWindow):
             return
         self.workspace.saved(path)
         self.open_path(path)
-        self.statusBar().showMessage(f'Created {dialog.map_name()}. It is in the World tab too.', 8000)
+        where = f'in cell ({cell[0]}, {cell[1]}) of the World' if cell is not None else 'in the World tab too'
+        self.statusBar().showMessage(f'Created {dialog.map_name()}. It is {where}.', 8000)
+
+    def delete_map(self, path: Path | None = None) -> bool:
+        """Delete a map of the project, after asking: its tab closes, its file goes to the system trash
+        and it leaves the World. Ctrl+Z in the World tab brings it back. Doors on other maps that
+        lead to it are left alone; they show up as broken until you change them."""
+        ws = self.workspace
+        if path is None:
+            path = self.world.selected_path() if self.in_world else self.session.path
+        if path is None or ws.name_of(path) is None or not ws.contains(path):
+            self.statusBar().showMessage('Select a map in the World tab (or right-click one there or in the Project '
+                                         'panel) to delete it.', 8000)
+            return False
+        path = Path(path).resolve()
+        name = ws.name_of(path)
+        if not self._confirm_delete(path, name):
+            return False
+        tab = self.session.tab_for(path)
+        if tab is not None:
+            tab.undo.setClean()          # its unsaved changes go with it; the question said so
+            self.close_tab(tab)
+        self.show_world()                # so Ctrl+Z undoes the delete
+        outcome = ws.delete_map(path)
+        if outcome == 'no trash':
+            answer = QMessageBox.question(
+                self, 'Delete Map', f'{path.name} could not be moved to the trash. Delete it for good?\n\n'
+                'Ctrl+Z in the World tab still brings it back until you close the editor.',
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer != QMessageBox.Yes:
+                return False
+            outcome = ws.delete_map(path, permanent=True)
+        if outcome == 'trash':
+            self.statusBar().showMessage(f'Deleted {name}: {path.name} is in the trash. Ctrl+Z brings it back.', 10000)
+        elif outcome == 'deleted':
+            self.statusBar().showMessage(f'Deleted {name}. Ctrl+Z brings it back until you close the editor.', 10000)
+        else:
+            QMessageBox.warning(self, 'Delete Map', outcome)
+            return False
+        return True
+
+    def _confirm_delete(self, path: Path, name: str) -> bool:
+        tab = self.session.tab_for(path)
+        lines = [f'{path.name} goes to the trash, and {name} leaves the World. Ctrl+Z in the World tab brings it back.']
+        if tab is not None and tab.dirty:
+            lines.append('Its unsaved changes are lost.')
+        doors = self.workspace.doors_into(path)
+        if doors:
+            listed = [f'  {link.source_name or "an untitled map"}: {link.door.name or "unnamed door"}'
+                      for link in doors[:10]] + ([f'  ... and {len(doors) - 10} more'] if len(doors) > 10 else [])
+            one = len(doors) == 1
+            lines.append(f'{len(doors)} door{"" if one else "s"} on other maps lead{"s" if one else ""} here. '
+                         f'{"It" if one else "They"} will lead nowhere (a red dot in the World) until you delete '
+                         f'{"it" if one else "them"} or point {"it" if one else "them"} at another map:\n'
+                         + '\n'.join(listed))
+        box = QMessageBox(QMessageBox.Warning, 'Delete Map', f'Delete the map {name}?', QMessageBox.Cancel, self)
+        box.setInformativeText('\n\n'.join(lines))
+        delete = box.addButton('Delete Map', QMessageBox.DestructiveRole)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.exec_()
+        return box.clickedButton() is delete
 
     def open_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, 'Open map', str(self._start_dir()), MAP_FILTER)
@@ -1061,7 +1162,7 @@ class MainWindow(QMainWindow):
     def about(self) -> None:
         QMessageBox.about(self, APP_NAME, f'<b>{APP_NAME}</b> {__version__}<br><br>Tile map editor for the ClassClass '
                                           'SFML game.<br>Layers: Base, custom tile layers, Objects, Collision.<br>'
-                                          'Projects, tabs, a World view and two-way doors.<br>'
+                                          'Projects, tabs, a World grid and two-way doors.<br>'
                                           'Press F1 for keyboard shortcuts.')
 
     # --- settings & closing ---------------------------------------------------------------------

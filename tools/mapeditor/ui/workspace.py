@@ -5,7 +5,10 @@ when they change on disk), and answers questions that need more than one map:
 
 * links():    every door in the project, where it leads and whether it has a door back
 * incoming(): the doors that lead into a map (its entrances)
-* placements(): where each map sits in the world (world.json)
+* placements(): where each map sits in the world grid (world.json)
+
+Deleting a map (delete_map) sends its file to the system trash and takes it out of world.json, as
+one step on the World's undo stack; undo writes the file back.
 
 It also keeps door pairs in step (follow_up): when a door is moved or deleted, its door back
 on the other map gets the matching edit, on that map's own undo stack, linked so that undo
@@ -18,13 +21,13 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from PyQt5.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
+from PyQt5.QtCore import QFile, QFileSystemWatcher, QObject, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QUndoCommand, QUndoStack
 
 from ..model import MapDocument, MapFormatError, MapObject, load_map
 from ..model.doors import (DoorLink, arrival_in_front, doors, find_maps, is_door, link_of, map_name, map_path,
                            partner_of, with_link)
-from ..model.project import Placement, Project
+from ..model.project import DEFAULT_CELL, Placement, Project, align_to_grid, cell_at, regrid
 from .tileset_image import TilesetImage
 
 RESCAN_DELAY_MS = 300
@@ -56,18 +59,77 @@ class Link:
         return 'here' if self.link.same_map else self.link.map
 
 
-class MoveMapCommand(QUndoCommand):
-    """Move a map in the world. world.json is written straight away, so the game always sees the layout."""
+class WorldCommand(QUndoCommand):
+    """Move maps in the world and/or change the grid's cell size. world.json is written straight
+    away, so the game always sees the layout."""
 
-    def __init__(self, workspace: Workspace, name: str, old: tuple[int, int], new: tuple[int, int]) -> None:
-        super().__init__(f'Move {name} in the world')
-        self.workspace, self.name, self.old, self.new = workspace, name, old, new
+    def __init__(self, workspace: Workspace, text: str, moves: dict[str, tuple[tuple[int, int], tuple[int, int]]],
+                 cell: tuple[tuple[int, int], tuple[int, int]] | None = None) -> None:
+        super().__init__(text)
+        self.workspace, self.moves, self.cell = workspace, moves, cell
 
     def redo(self) -> None:
-        self.workspace._place(self.name, self.new)
+        self.workspace._apply({n: new for n, (_, new) in self.moves.items()}, self.cell and self.cell[1])
 
     def undo(self) -> None:
-        self.workspace._place(self.name, self.old)
+        self.workspace._apply({n: old for n, (old, _) in self.moves.items()}, self.cell and self.cell[0])
+
+
+def move_to_trash(path: Path) -> bool:
+    """Move a file to the system trash. False if it couldn't (no trash here): the file is left alone."""
+    ok, _ = QFile.moveToTrash(str(path))
+    return ok
+
+
+class DeleteMapCommand(QUndoCommand):
+    """Delete a map: its file goes to the system trash and it leaves world.json. Undo writes the
+    file back (from memory, so it works even without a trash) and puts the map back in its cell.
+
+    After redo(), `outcome` is 'trash', 'deleted' (no trash, and permanent was allowed), 'no trash'
+    (nothing happened), or why it failed. Anything but 'trash' or 'deleted' makes the command
+    obsolete, so QUndoStack.push() drops it."""
+
+    def __init__(self, workspace: Workspace, name: str, path: Path, data: bytes, position: tuple[int, int] | None,
+                 permanent: bool) -> None:
+        super().__init__(f'Delete {name}')
+        self.workspace, self.name, self.path, self.data, self.position = workspace, name, path, data, position
+        self.permanent = permanent
+        self.on_disk = True    # False while deleted, and if undo couldn't write the file back
+        self.outcome = ''
+
+    def redo(self) -> None:
+        if not self.on_disk:
+            return
+        try:
+            if move_to_trash(self.path):
+                self.outcome = 'trash'
+            elif self.permanent:
+                self.path.unlink()
+                self.outcome = 'deleted'
+            else:
+                self.outcome = 'no trash'
+        except OSError as e:
+            self.outcome = f'Could not delete {self.path.name}: {e}'
+        if self.outcome not in ('trash', 'deleted'):
+            self.setObsolete(True)
+            return
+        self.on_disk = False
+        self.workspace._forget_map(self.name, self.path)
+
+    def undo(self) -> None:
+        if self.on_disk:
+            return
+        if self.path.exists():
+            self.workspace.session.message.emit(f'Could not bring back {self.name}: there is a new {self.path.name}.')
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_bytes(self.data)
+        except OSError as e:
+            self.workspace.session.message.emit(f'Could not bring back {self.name}: {e}')
+            return
+        self.on_disk = True
+        self.workspace._restore_map(self.name, self.path, self.position)
 
 
 class Workspace(QObject):
@@ -394,17 +456,93 @@ class Workspace(QObject):
             except OSError as e:
                 self.session.message.emit(f'Could not write {self.project.path.name}: {e}')
 
+    def cell(self) -> tuple[int, int]:
+        """The grid's cell size in pixels (decided from the maps when the project has none yet)."""
+        if self.project is None:
+            return DEFAULT_CELL
+        if self.project.cell is None:
+            self.placements()
+        return self.project.cell or DEFAULT_CELL
+
+    def cell_at(self, x: float, y: float) -> tuple[int, int]:
+        return cell_at(x, y, self.cell())
+
     def move_map(self, name: str, x: int, y: int) -> None:
         if self.project is None:
             return
         old = self.project.positions.get(name)
         if old is not None and old != (x, y):
-            self.world_undo.push(MoveMapCommand(self, name, old, (x, y)))
+            self.world_undo.push(WorldCommand(self, f'Move {name} in the world', {name: (old, (x, y))}))
 
-    def _place(self, name: str, position: tuple[int, int]) -> None:
-        self.project.move(name, *position)
+    def align_to_grid(self) -> int:
+        """Move every map that is off the grid to the nearest free cell (one undo). Returns how many moved."""
+        if self.project is None:
+            return 0
+        new = align_to_grid(self.placements(), self.cell())
+        if new:
+            moves = {n: (self.project.positions[n], xy) for n, xy in new.items()}
+            self.world_undo.push(WorldCommand(self, 'Snap maps to the grid', moves))
+        return len(new)
+
+    def set_cell(self, cell: tuple[int, int]) -> None:
+        """Change the grid's cell size (one undo). Maps on the grid keep their col and row."""
+        old = self.cell()
+        if self.project is None or tuple(cell) == old:
+            return
+        moves = {n: (self.project.positions[n], xy) for n, xy in regrid(self.placements(), old, tuple(cell)).items()}
+        self.world_undo.push(WorldCommand(self, f'Grid cells {cell[0]} x {cell[1]}', moves, (old, tuple(cell))))
+
+    def reserve(self, name: str, x: int, y: int) -> None:
+        """Put a map that is about to be created at (x, y), instead of the next free spot."""
+        if self.project is not None:
+            self.project.move(name, x, y)
+
+    def _apply(self, positions: dict[str, tuple[int, int]], cell: tuple[int, int] | None) -> None:
+        for name, position in positions.items():
+            self.project.move(name, *position)
+        if cell is not None:
+            self.project.cell = cell
+        self._write_world()
+        self.worldChanged.emit()
+
+    def _write_world(self) -> None:
         try:
             self.project.save(self.sizes(saved=True))
         except OSError as e:
             self.session.message.emit(f'Could not write {self.project.path.name}: {e}')
-        self.worldChanged.emit()
+
+    # --- deleting maps ----------------------------------------------------------------------------
+    def delete_map(self, path: Path, permanent: bool = False) -> str:
+        """Delete a map of the project, as one step on the World's undo stack. Its tab must be closed
+        first. The file goes to the system trash; where there is none, it's deleted only if
+        `permanent` is True. Returns 'trash', 'deleted', 'no trash' (nothing done) or why not."""
+        path = Path(path).resolve()
+        name = self.name_of(path)
+        if self.project is None or name is None or not self.contains(path):
+            return f'{path.name} is not a map in the project.'
+        if self.session.tab_for(path) is not None:
+            return f'{name} is open: close its tab first.'
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            return f'Could not read {path.name}: {e}'
+        command = DeleteMapCommand(self, name, path, data, self.project.positions.get(name), permanent)
+        self.world_undo.push(command)
+        return command.outcome
+
+    def doors_into(self, path: Path) -> list[Link]:
+        """Doors on other maps that lead to the map in `path`."""
+        doc = self.doc(Path(path).resolve())
+        return [l for l in self.links() if doc is not None and l.target_doc is doc and l.source_doc is not doc]
+
+    # rescan() writes world.json (the project's maps changed) and tells the views.
+    def _forget_map(self, name: str, path: Path) -> None:
+        self.project.positions.pop(name, None)
+        self._disk.pop(path, None)
+        self.rescan()
+
+    def _restore_map(self, name: str, path: Path, position: tuple[int, int] | None) -> None:
+        if position is not None:
+            self.project.positions[name] = position
+        self._disk.pop(path, None)
+        self.rescan()
