@@ -1,6 +1,7 @@
-{"format": "classclass-world", "version": 1, "name": "assets",
+{"format": "classclass-world", "version": 1, "name": "assets", "cell_width": 320, "cell_height": 240,
   "maps": [
-    {"map": "house1", "x": 0, "y": 0, "width": 320, "height": 240},
-    {"map": "house1-room2", "x": 368, "y": 0, "width": 320, "height": 240}
+    {"map": "house1", "x": 320, "y": -480, "width": 320, "height": 240, "col": 1, "row": -2},
+    {"map": "house1-room2", "x": 960, "y": -480, "width": 320, "height": 240, "col": 3, "row": -2},
+    {"map": "map1", "x": 0, "y": 0, "width": 320, "height": 240, "col": 0, "row": 0}
   ]
 }
