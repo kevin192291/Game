@@ -944,6 +944,31 @@ class EditorTests(unittest.TestCase):
         world.scale(0.01, 0.01)                                  # far out: no grid lines or labels
         world.grab()
 
+    def test_tooltips_on_the_map(self):
+        """Resting the mouse on the map sends a tooltip event (a QHelpEvent, which has no modifiers()).
+        With Door Links on, the canvas answers it: a tip on an entrance marker, nothing elsewhere."""
+        import sys
+        from PyQt5.QtGui import QHelpEvent
+        from PyQt5.QtWidgets import QToolTip
+        errors = []                                              # exceptions inside Qt event handlers land here
+        hook = sys.excepthook
+        sys.excepthook = lambda kind, error, trace: errors.append(error)
+        self.addCleanup(setattr, sys, 'excepthook', hook)
+        self.make_pair()                                         # overworld's door back brings the player to house1
+        self.assertTrue(self.s.show_links)                       # on by default
+        entrance = self.win.workspace.incoming(self.s.tab)[0]
+
+        def tip(cx, cy):
+            point = self.at(cx, cy)
+            QApplication.sendEvent(self.canvas, QHelpEvent(QEvent.ToolTip, point, self.canvas.mapToGlobal(point)))
+            self.pump()
+            return QToolTip.text() if QToolTip.isVisible() else ''
+
+        self.assertEqual(tip(0, 0), '')
+        self.assertIn("Entrance: door 'door_to_house1' on overworld brings the player here.",
+                      tip(entrance.link.x, entrance.link.y))
+        self.assertEqual(errors, [])
+
     def fake_trash(self, works=True):
         """Swap the system trash for a folder in the test directory (a real trash would get our test files)."""
         from unittest import mock

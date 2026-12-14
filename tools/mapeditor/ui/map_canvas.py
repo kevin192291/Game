@@ -518,7 +518,7 @@ class MapCanvas(QWidget):
 
     def event(self, ev) -> bool:
         if ev.type() == QEvent.ToolTip and self.session.show_links:
-            e = self._event(ev.pos(), ev.modifiers())
+            e = self._event(ev.pos(), Qt.NoModifier)   # a QHelpEvent has no modifiers(), and tooltips don't need them
             entrance = self.entrance_at(e.cx, e.cy)
             if entrance is not None:
                 name = f" '{entrance.door.name}'" if entrance.door.name else ''
