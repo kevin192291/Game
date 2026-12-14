@@ -1,6 +1,10 @@
-"""C++ snippet export: the Base layer + Collision flags as a `std::vector<Tile>` using the
+"""C++ snippet export: the Base layer + collision flags as a `std::vector<Tile>` using the
 named constants from src/tile.hpp (the editor's original export, kept for hand-written levels).
-The game itself loads the JSON map, so this is optional."""
+The game itself loads the JSON map, so this is optional.
+
+A snippet doesn't go through MapLoader, so it can't read the tileset's tile properties: each
+cell's flags here already include its tiles' (MapDocument.cell_flags). If the Detail layer has
+tiles, they're a second list of tile ids, drawn over `level`."""
 from __future__ import annotations
 
 import json
@@ -32,17 +36,26 @@ def parse_tile_names(source: str) -> dict[tuple[int, int], str]:
 
 
 def used_pairs(doc: MapDocument) -> list[tuple[int, int]]:
-    """Every distinct (Base tile, Collision flags) combination on the map."""
-    return sorted(set(zip(doc.base.data, doc.collision.data)))
+    """Every distinct (Base tile, collision flags) combination on the map."""
+    return sorted(set(zip(doc.base.data, doc.cell_flags())))
 
 
 def level_snippet(doc: MapDocument, names: dict[tuple[int, int], str], tileset_file: str) -> str:
     """The C++ code. Raises KeyError if a pair in use has no name."""
-    rows = []
+    rows, flags = [], doc.cell_flags()
     for y in range(doc.height):
-        row = zip(doc.base.data[y * doc.width:(y + 1) * doc.width], doc.collision.data[y * doc.width:(y + 1) * doc.width])
+        row = zip(doc.base.data[y * doc.width:(y + 1) * doc.width], flags[y * doc.width:(y + 1) * doc.width])
         rows.append('    ' + ', '.join(names[pair] for pair in row) + ',')
-    return ('const std::vector<Tile> level = {\n' + '\n'.join(rows) + '\n};\n\n'
-            'TileMap map;\n'
+    code = 'const std::vector<Tile> level = {\n' + '\n'.join(rows) + '\n};\n\n'
+    detail = doc.detail.data
+    extra = ''
+    if any(t >= 0 for t in detail):
+        width = max(len(str(t)) for t in detail)
+        lines = ['    ' + ', '.join(f'{t:>{width}}' for t in detail[y * doc.width:(y + 1) * doc.width]) + ','
+                 for y in range(doc.height)]
+        code += '// The Detail layer, drawn over the level (-1: nothing).\n'
+        code += 'const std::vector<int> detail = {\n' + '\n'.join(lines) + '\n};\n\n'
+        extra = ', {}, detail'
+    return (code + 'TileMap map;\n'
             f'if (!map.load({json.dumps("assets/" + tileset_file)}, {{{doc.tile_width}, {doc.tile_height}}}, '
-            f'level, {{{doc.width}, {doc.height}}}))\n{{\n    return 1;\n}}\n')
+            f'level, {{{doc.width}, {doc.height}}}{extra}))\n{{\n    return 1;\n}}\n')

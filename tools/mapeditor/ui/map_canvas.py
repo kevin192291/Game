@@ -9,6 +9,7 @@ from PyQt5.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QPolygon
 from PyQt5.QtWidgets import QScrollArea, QToolTip, QWidget
 
 from ..model import LayerKind, MapObject
+from ..model.clip import clamp_rect
 from ..model.doors import is_door, link_of
 from ..model.flags import flag_letters, primary_flag
 from . import theme
@@ -18,6 +19,18 @@ ZOOM_LEVELS = (0.25, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8)
 DOOR_STATUS_COLORS = {'paired': None, 'one_way': None, 'no_back': '#ffa726', 'broken': '#ff5252'}
 HANDLE = 9          # resize handle size, screen pixels
 POINT_RADIUS = 6    # point objects, screen pixels
+NEIGHBOUR_MARGIN = 6                     # tiles of the maps around this one shown past each edge
+NEIGHBOUR_TINT = QColor(70, 72, 78, 135)  # laid over them: greyed out, but the tiles still read
+
+
+def _with_mockup(data: list[int], override: dict[int, int] | None) -> list[int]:
+    """A layer's cells with a tool's mockup in place (a copy only when there is one)."""
+    if not override:
+        return data
+    data = list(data)
+    for i, value in override.items():
+        data[i] = value
+    return data
 
 
 def draw_arrival(p: QPainter, cell: QRectF, facing: str) -> None:
@@ -61,6 +74,7 @@ class MapCanvas(QWidget):
     zoomChanged = pyqtSignal(float)
     objectMenuRequested = pyqtSignal(object, QPoint)  # object (or None) under a right-click, global pos
     objectActivated = pyqtSignal(object)         # an object was double-clicked
+    neighbourActivated = pyqtSignal(object, object)  # (map path, (cell x, cell y) on it): a neighbour was double-clicked
 
     def __init__(self, session, view: MapView) -> None:
         super().__init__(view)
@@ -75,17 +89,25 @@ class MapCanvas(QWidget):
         self._space = False
         self._checker = _checker_brush()
         self._flag_colors: dict[int, tuple[QColor, QColor]] = {}
+        # The maps around this one in the world (workspace.Neighbour), shown in a margin round the map.
+        # The map's top-left corner is at `origin` on the canvas; everything is painted from there.
+        self.neighbours: list = []
+        self.origin = QPoint(0, 0)
+        self.margins = (0, 0, 0, 0)   # tiles of margin on the left, top, right and bottom
+        self._neighbours_for = None   # (doc, size, option) they were found for
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
 
         s = session
         s.mapChanged.connect(self._on_map_changed)
-        s.documentReplaced.connect(self.refresh_geometry)
-        for signal in (s.animationFrame, s.tilesetChanged, s.viewOptionsChanged, s.activeLayerChanged,
-                       s.selectionChanged, s.layersChanged, s.stampChanged, s.brushFlagsChanged):
+        s.documentReplaced.connect(self.refresh_neighbours)
+        s.viewOptionsChanged.connect(self._on_view_options)
+        for signal in (s.animationFrame, s.tilesetChanged, s.activeLayerChanged,
+                       s.selectionChanged, s.cellSelectionChanged, s.clipboardChanged, s.layersChanged,
+                       s.stampChanged, s.brushFlagsChanged):
             signal.connect(self.update)
-        self.refresh_geometry()
+        self.refresh_neighbours()
 
     # --- geometry ---------------------------------------------------------------------------
     @property
@@ -106,16 +128,78 @@ class MapCanvas(QWidget):
     def sy(self) -> float:
         return self.ch / self.session.doc.tile_height
 
-    def refresh_geometry(self) -> None:
+    def refresh_neighbours(self) -> None:
+        """Find the maps around this one again (another map was opened, moved, resized or edited)."""
+        s = self.session
+        doc = s.doc
+        workspace = getattr(s, 'workspace', None)
+        found = []
+        if workspace is not None and s.show_neighbours:
+            found = workspace.neighbours(s.tab, (NEIGHBOUR_MARGIN * doc.tile_width, NEIGHBOUR_MARGIN * doc.tile_height))
+        self.neighbours = found
+        self._neighbours_for = self._neighbour_key()
+        self.refresh_geometry()
+
+    def _neighbour_key(self) -> tuple:
         doc = self.session.doc
-        size = QSize(doc.width * self.cw, doc.height * self.ch)
+        return doc, doc.width, doc.height, doc.tile_width, doc.tile_height, self.session.show_neighbours
+
+    def refresh_geometry(self) -> None:
+        """Size the canvas: the map, plus a margin on each side that has a neighbour."""
+        doc = self.session.doc
+        w, h = doc.width * self.cw, doc.height * self.ch
+        mx, my = NEIGHBOUR_MARGIN * self.cw, NEIGHBOUR_MARGIN * self.ch
+        left = top = right = bottom = 0
+        for n in self.neighbours:
+            r = self.neighbour_rect(n)
+            left = mx if r.left() < 0 else left
+            top = my if r.top() < 0 else top
+            right = mx if r.right() > w else right
+            bottom = my if r.bottom() > h else bottom
+        moved = QPoint(left, top) - self.origin
+        self.origin = QPoint(left, top)
+        self.margins = tuple(NEIGHBOUR_MARGIN if m else 0 for m in (left, top, right, bottom))
+        size = QSize(w + left + right, h + top + bottom)
         if size != self.size():
             self.setFixedSize(size)
+        if not moved.isNull():
+            self.view.pan(-moved)   # the map stays where it was on screen
         self.update()
 
     def _on_map_changed(self) -> None:
-        self.refresh_geometry()
+        if self._neighbour_key() != self._neighbours_for:   # resized: other maps may be next to it now
+            self.refresh_neighbours()
+        else:
+            self.refresh_geometry()
+
+    def _on_view_options(self) -> None:
+        if self._neighbour_key() != self._neighbours_for:
+            self.refresh_neighbours()
         self.update()
+
+    def neighbour_rect(self, n) -> QRectF:
+        """Where a neighbouring map is, in the same coordinates as cell_rect()."""
+        return self.map_rect(n.dx, n.dy, n.doc.width * n.doc.tile_width, n.doc.height * n.doc.tile_height)
+
+    def picks_from_neighbour(self, e: MapEvent | None) -> bool:
+        """A left click at `e` picks a tile from a greyed-out neighbouring map instead of using the tool:
+        off this map, over a neighbour, with a tool that works on tiles (Brush, Eraser, Fill, Rectangle,
+        Picker), whichever layer is active. Not Select and Paste, which work across the edge."""
+        tool = self.tool
+        if e is None or self.session.doc.in_bounds(e.cx, e.cy) or tool is None:
+            return False
+        if tool.key in ('select', 'paste') or LayerKind.BASE not in tool.kinds:
+            return False
+        return self.neighbour_at(e.px, e.py) is not None
+
+    def neighbour_at(self, px: float, py: float):
+        """(neighbour, (cell x, cell y) on it) at a map position outside this map, or None."""
+        for n in self.neighbours:
+            d = n.doc
+            x, y = px - n.dx, py - n.dy
+            if 0 <= x < d.width * d.tile_width and 0 <= y < d.height * d.tile_height:
+                return n, (math.floor(x / d.tile_width), math.floor(y / d.tile_height))
+        return None
 
     def cell_rect(self, x: int, y: int, w: int = 1, h: int = 1) -> QRect:
         return QRect(x * self.cw, y * self.ch, w * self.cw, h * self.ch)
@@ -174,26 +258,32 @@ class MapCanvas(QWidget):
     # --- painting -----------------------------------------------------------------------------
     def paintEvent(self, event) -> None:
         p = QPainter(self)
-        clip = event.rect()
-        p.fillRect(clip, self._checker)
         doc, s = self.session.doc, self.session
         cw, ch = self.cw, self.ch
+        map_area = QRect(self.origin, QSize(doc.width * cw, doc.height * ch))
+        if self.neighbours:
+            p.fillRect(event.rect(), QColor(theme.CANVAS_BG))
+        p.fillRect(event.rect() & map_area, self._checker)
+        p.translate(self.origin)   # from here on, (0, 0) is the map's top-left corner
+        clip = event.rect().translated(-self.origin)
+        if self.neighbours:
+            self._paint_neighbours(p, clip)
         cells = (max(0, clip.left() // cw), max(0, clip.top() // ch),
                  min(doc.width - 1, clip.right() // cw), min(doc.height - 1, clip.bottom() // ch))
 
-        mock_cells, mock_objects = self._mockup()
+        mock_layers, mock_objects = self._mockup()
         # Door labels keep clear of entrance markers and their "from ..." tags (drawn below the cell).
         self._label_avoid = [QRectF(self.cell_rect(l.link.x, l.link.y)).adjusted(0, 0, 0, 16)
                              for l in self.entrances()] if s.show_links else []
         for layer in doc.layers:
             if not layer.visible:
                 continue
-            override = mock_cells if layer is s.active_layer else None
+            override = mock_layers.get(layer)
             p.setOpacity(0.3 if s.highlight_active and layer is not s.active_layer else 1.0)
             if layer.kind is LayerKind.COLLISION:
                 if s.active_layer is not layer and not s.highlight_active:
                     p.setOpacity(0.55)   # still visible, but the art underneath reads clearly
-                self._paint_collision(p, layer, cells, override)
+                self._paint_collision(p, layer, cells, override, mock_layers)
             elif layer.is_grid:
                 self._paint_tiles(p, layer, cells, override)
             else:
@@ -204,28 +294,117 @@ class MapCanvas(QWidget):
             self._paint_grid(p, cells)
         if s.show_links:
             self._paint_entrances(p)
-        if s.show_markers and doc.animations:
-            self._paint_markers(p, cells)
+        if s.show_markers and doc.tile_animations:
+            self._paint_markers(p, cells, mock_layers)
         if s.selected is not None and doc.objects.visible:
             self._paint_selection(p, s.selected)
+        if s.cell_selection is not None:
+            self._paint_cell_selection(p, s.cell_selection)
+        if self.neighbours:   # where this map ends and the greyed-out ones begin
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(255, 255, 255, 110), 1))
+            p.drawRect(QRectF(0, 0, doc.width * cw, doc.height * ch).adjusted(-0.5, -0.5, 0.5, 0.5))
         tool = self.tool
         pending = getattr(tool, 'pending', None) is not None   # e.g. a door zone while its dialog is open
-        if tool is not None and tool.applies_to(s.active_layer) and (self.hover is not None or self._dragging or pending):
+        if not self._dragging and self.picks_from_neighbour(self.hover):
+            self._paint_neighbour_pick(p, self.hover)
+        elif tool is not None and tool.applies_to(s.active_layer) and (self.hover is not None or self._dragging or pending):
             tool.paint(p)
 
-    def _mockup(self) -> tuple[dict[int, int] | None, list[MapObject]]:
-        """What the active tool would change right now, drawn in place as a mockup of the result.
+    def _mockup(self) -> tuple[dict, list[MapObject]]:
+        """What the active tool would change right now, drawn in place as a mockup of the result:
+        ({grid layer: {cell index: value}}, tile objects to place).
 
         Nothing while panning, or when the layer can't be edited (so the mockup never shows a
-        change that a click wouldn't make)."""
+        change that a click wouldn't make). A tool that changes several layers (Paste) leaves out
+        the ones it can't change itself."""
         s, tool = self.session, self.tool
         layer = s.active_layer
-        if (tool is None or not tool.applies_to(layer) or layer.locked or not layer.visible
-                or self._space or self._pan_from is not None or (self.hover is None and not self._dragging)):
-            return None, []
+        if tool is None or self._space or self._pan_from is not None or (self.hover is None and not self._dragging):
+            return {}, []
+        if not self._dragging and self.picks_from_neighbour(self.hover):
+            return {}, []   # a click here picks a tile from the neighbour, it changes nothing
+        layers = tool.preview_layers()
+        if layers is not None:
+            return layers, []
+        if not tool.applies_to(layer) or layer.locked or not layer.visible:
+            return {}, []
         if layer.is_grid:
-            return tool.preview_cells() or None, []
-        return None, tool.preview_objects()
+            cells = tool.preview_cells()
+            return ({layer: cells} if cells else {}), []
+        return {}, tool.preview_objects()
+
+    def _paint_neighbours(self, p: QPainter, clip: QRect) -> None:
+        """The edges of the maps around this one, greyed out, so roads, rivers and walls can be carried on
+        across the seam without counting cells. Their tile layers only; animated tiles move along with
+        this map's when they use the same tileset."""
+        s = self.session
+        doc, sx, sy = s.doc, self.sx, self.sy
+        area = QRectF(clip) & QRectF(-self.origin.x(), -self.origin.y(), self.width(), self.height())
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        for n in self.neighbours:
+            nd = n.doc
+            tw, th = nd.tile_width, nd.tile_height
+            region = self.neighbour_rect(n) & area
+            if region.isEmpty():
+                continue
+            x0 = max(0, math.floor((region.left() / sx - n.dx) / tw))
+            x1 = min(nd.width - 1, math.floor((region.right() / sx - n.dx) / tw))
+            y0 = max(0, math.floor((region.top() / sy - n.dy) / th))
+            y1 = min(nd.height - 1, math.floor((region.bottom() / sy - n.dy) / th))
+            xs = [round((n.dx + x * tw) * sx) for x in range(x0, x1 + 2)]   # cell edges on screen
+            ys = [round((n.dy + y * th) * sy) for y in range(y0, y1 + 2)]
+            tileset = s.workspace.tileset_for(nd)
+            same = nd.tileset == doc.tileset and (tw, th) == (doc.tile_width, doc.tile_height)
+            for layer in nd.layers:
+                if not (layer.is_tiles and layer.visible):
+                    continue
+                data = layer.data
+                for j, y in enumerate(range(y0, y1 + 1)):
+                    row, top, height = y * nd.width, ys[j], ys[j + 1] - ys[j]
+                    for i, x in enumerate(range(x0, x1 + 1)):
+                        tile = data[row + x]
+                        if tile < 0:
+                            continue
+                        if same:
+                            tile = s.shown_tile(tile)
+                        else:
+                            frames = nd.tile_animations.get(tile)
+                            tile = frames[0].tile if frames else tile
+                        pm = tileset.scaled(tile, xs[i + 1] - xs[i], height)
+                        if pm is not None:
+                            p.drawPixmap(xs[i], top, pm)
+            p.fillRect(region, NEIGHBOUR_TINT)
+            if s.show_grid and min(self.cw, self.ch) >= 6:
+                p.setPen(QPen(QColor(255, 255, 255, 22), 1))
+                for x in xs:
+                    p.drawLine(QPointF(x, max(ys[0], region.top())), QPointF(x, min(ys[-1], region.bottom())))
+                for y in ys:
+                    p.drawLine(QPointF(max(xs[0], region.left()), y), QPointF(min(xs[-1], region.right()), y))
+            self._neighbour_label(p, n.name, region, font)
+
+    def _paint_neighbour_pick(self, p: QPainter, e: MapEvent) -> None:
+        """The neighbour's cell that a click would pick the tile of."""
+        n, (x, y) = self.neighbour_at(e.px, e.py)
+        tw, th = n.doc.tile_width, n.doc.tile_height
+        r = self.map_rect(n.dx + x * tw, n.dy + y * th, tw, th).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 200), 3))
+        p.drawRect(r)
+        p.setPen(QPen(QColor(theme.TILE_SELECTION), 1.5))
+        p.drawRect(r)
+
+    def _neighbour_label(self, p: QPainter, text: str, region: QRectF, font: QFont) -> None:
+        if region.width() < 30 or region.height() < 16:
+            return
+        p.setFont(font)
+        metrics = p.fontMetrics()
+        text = metrics.elidedText(text, Qt.ElideRight, int(region.width() - 14))
+        box = QRectF(region.left() + 4, region.top() + 4, metrics.horizontalAdvance(text) + 8, metrics.height() + 2)
+        p.fillRect(box, QColor(20, 21, 24, 190))
+        p.setPen(QColor(215, 218, 224))
+        p.drawText(box, Qt.AlignCenter, text)
 
     def _paint_tiles(self, p: QPainter, layer, cells, override: dict[int, int] | None = None) -> None:
         x0, y0, x1, y1 = cells
@@ -254,9 +433,17 @@ class MapCanvas(QWidget):
             style = self._flag_colors[value] = (fill, border)
         return style
 
-    def _paint_collision(self, p: QPainter, layer, cells, override: dict[int, int] | None = None) -> None:
+    def _paint_collision(self, p: QPainter, layer, cells, override: dict[int, int] | None = None,
+                         mock_layers: dict | None = None) -> None:
+        """Each cell's collision: what's painted on the layer plus its Base and Detail tiles' flags (from the
+        tileset). Cells with nothing painted, whose flags all come from tiles, get a dashed outline and a lighter fill.
+        mock_layers: the tool's mockup of Base and Detail too (a paste changes them along with Collision)."""
         x0, y0, x1, y1 = cells
-        cw, ch, data, width = self.cw, self.ch, layer.data, self.session.doc.width
+        doc = self.session.doc
+        cw, ch, data, width = self.cw, self.ch, layer.data, doc.width
+        base, detail, tile_flags = doc.base.data, doc.detail.data, doc.tile_flags
+        if mock_layers:
+            base, detail = _with_mockup(base, mock_layers.get(doc.base)), _with_mockup(detail, mock_layers.get(doc.detail))
         letters = cw >= 22 and ch >= 16
         p.setBrush(Qt.NoBrush)   # drawRect below must only outline (objects may have left a brush set)
         if letters:
@@ -267,13 +454,20 @@ class MapCanvas(QWidget):
         for y in range(y0, y1 + 1):
             for x in range(x0, x1 + 1):
                 i = y * width + x
-                value = data[i] if override is None or i not in override else override[i]
+                painted = data[i] if override is None or i not in override else override[i]
+                value = painted | tile_flags(base[i]) | tile_flags(detail[i])
                 if not value:
                     continue
                 fill, border = self._flag_style(value)
                 rect = QRect(x * cw, y * ch, cw, ch)
-                p.fillRect(rect, fill)
-                p.setPen(QPen(border, 1))
+                if painted:
+                    p.fillRect(rect, fill)
+                    p.setPen(QPen(border, 1))
+                else:
+                    light = QColor(fill)
+                    light.setAlpha(fill.alpha() // 2)
+                    p.fillRect(rect, light)
+                    p.setPen(QPen(border, 1, Qt.DashLine))
                 p.drawRect(rect.adjusted(1, 1, -2, -2))
                 if letters:
                     p.setPen(QColor('white'))
@@ -343,7 +537,8 @@ class MapCanvas(QWidget):
         spots = [at]
         if around is not None:
             spots = [QPointF(around.left(), around.top() - h - 1), QPointF(around.left(), around.bottom() + 1), at]
-        bounds = QRectF(self.rect())
+        doc = self.session.doc
+        bounds = QRectF(0, 0, doc.width * self.cw, doc.height * self.ch)   # on the map, not over its neighbours
         boxes = []
         for spot in spots:
             box = QRectF(spot.x(), spot.y(), w, h)
@@ -399,16 +594,17 @@ class MapCanvas(QWidget):
         for y in range(y0, y1 + 2):
             p.drawLine(left, y * ch, right, y * ch)
 
-    def _paint_markers(self, p: QPainter, cells) -> None:
-        """A small play badge on every visible cell or tile object whose tile is animated."""
+    def _paint_markers(self, p: QPainter, cells, mock_layers: dict | None = None) -> None:
+        """A small play badge on every visible cell or tile object whose tile is animated (as the tool's
+        mockup would leave it)."""
         x0, y0, x1, y1 = cells
         doc = self.session.doc
-        animated = doc.animations
+        animated = doc.tile_animations
         spots: set[tuple[int, int]] = set()
         for layer in doc.tile_layers():
             if not layer.visible:
                 continue
-            data = layer.data
+            data = _with_mockup(layer.data, (mock_layers or {}).get(layer))
             for y in range(y0, y1 + 1):
                 row = y * doc.width
                 for x in range(x0, x1 + 1):
@@ -432,6 +628,20 @@ class MapCanvas(QWidget):
         p.setBrush(QColor(theme.ACCENT))
         p.drawPolygon(QPolygonF([QPointF(box.left() + m * 1.15, box.top() + m), QPointF(box.right() - m, box.center().y()),
                                  QPointF(box.left() + m * 1.15, box.bottom() - m)]))
+
+    def _paint_cell_selection(self, p: QPainter, rect: tuple[int, int, int, int]) -> None:
+        """The selected cells: a dashed white line on a dark one, readable on any tiles."""
+        rect = clamp_rect(self.session.doc, rect)   # the map may have been made smaller since
+        if rect is None:
+            return
+        left, top, right, bottom = rect
+        r = QRectF(self.cell_rect(left, top, right - left + 1, bottom - top + 1)).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setBrush(QColor(255, 255, 255, 28))
+        p.setPen(QPen(QColor(0, 0, 0, 200), 3))
+        p.drawRect(r)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor('white'), 1.5, Qt.DashLine))
+        p.drawRect(r)
 
     def _paint_selection(self, p: QPainter, obj: MapObject) -> None:
         rect = self.object_rect(obj, pad=2)
@@ -472,7 +682,7 @@ class MapCanvas(QWidget):
 
     def _event(self, pos: QPoint, modifiers) -> MapEvent:
         doc = self.session.doc
-        px, py = pos.x() / self.sx, pos.y() / self.sy
+        px, py = (pos.x() - self.origin.x()) / self.sx, (pos.y() - self.origin.y()) / self.sy
         return MapEvent(px, py, math.floor(px / doc.tile_width), math.floor(py / doc.tile_height), int(modifiers))
 
     def mousePressEvent(self, ev) -> None:
@@ -486,6 +696,8 @@ class MapCanvas(QWidget):
             if self._dragging and self.tool is not None:
                 self.tool.cancel()   # right-click during a drag cancels it
                 self._dragging = False
+            elif not self.session.doc.in_bounds(e.cx, e.cy) and self.neighbour_at(e.px, e.py) is not None:
+                self.picker.pick(e)   # a neighbour's tile, from any layer
             elif self.session.active_layer.is_grid:
                 self.picker.pick(e)
             else:
@@ -494,6 +706,13 @@ class MapCanvas(QWidget):
                 self.objectMenuRequested.emit(obj, ev.globalPos())
             self.update()
             return
+        s = self.session
+        if ev.button() == Qt.LeftButton and self.picks_from_neighbour(e):
+            self.picker.pick(e)   # take that tile, to carry on with it on this map
+            self.update()
+            return
+        if not s.doc.in_bounds(e.cx, e.cy) and not s.active_layer.is_grid and getattr(self.tool, 'key', '') != 'select':
+            return   # over a neighbour: tile tools only change cells on this map, but objects would land off it
         if ev.button() == Qt.LeftButton and self.tool is not None and self.tool.applies_to(self.session.active_layer):
             self._dragging = True
             self.tool.press(e)
@@ -504,6 +723,11 @@ class MapCanvas(QWidget):
             super().mouseDoubleClickEvent(ev)
             return
         e = self._event(ev.pos(), ev.modifiers())
+        if not self.session.doc.in_bounds(e.cx, e.cy):
+            found = self.neighbour_at(e.px, e.py)
+            if found is not None:   # open that map, at the cell that was double-clicked
+                self.neighbourActivated.emit(found[0].path, found[1])
+            return
         on_objects = self.session.active_layer is self.session.doc.objects
         obj = self.object_at(e.px, e.py) if on_objects else None
         if obj is not None:
@@ -548,6 +772,10 @@ class MapCanvas(QWidget):
                 self.tool.drag(e)
             else:
                 self.tool.hover(e)
+        if not self._dragging and not self._space:
+            picking = self.picks_from_neighbour(e)
+            if picking or self.cursor().shape() == Qt.PointingHandCursor:
+                self.setCursor(Qt.PointingHandCursor if picking else (self.tool.cursor() if self.tool else Qt.ArrowCursor))
         self.update()
 
     def mouseReleaseEvent(self, ev) -> None:
@@ -587,8 +815,11 @@ class MapCanvas(QWidget):
             if self._dragging and self.tool is not None:
                 self.tool.cancel()
                 self._dragging = False
+            elif self.tool is not None and self.tool.escape():
+                pass
             else:
                 self.session.select(None)
+                self.session.set_cell_selection(None)
             self.update()
         elif key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) and self._nudge(key, ev.modifiers()):
             pass
@@ -637,13 +868,20 @@ class MapView(QScrollArea):
         zoom = max(ZOOM_LEVELS[0], min(ZOOM_LEVELS[-1], zoom))
         if anchor is None:
             anchor = self.viewport().rect().center()
-        at = canvas.mapFrom(self.viewport(), anchor)
+        at = canvas.mapFrom(self.viewport(), anchor) - canvas.origin
         mx, my = at.x() / canvas.sx, at.y() / canvas.sy
         canvas.zoom = zoom
         canvas.refresh_geometry()
-        self.horizontalScrollBar().setValue(round(mx * canvas.sx - anchor.x()))
-        self.verticalScrollBar().setValue(round(my * canvas.sy - anchor.y()))
+        self.horizontalScrollBar().setValue(round(mx * canvas.sx + canvas.origin.x() - anchor.x()))
+        self.verticalScrollBar().setValue(round(my * canvas.sy + canvas.origin.y() - anchor.y()))
         canvas.zoomChanged.emit(zoom)
+
+    def center_on_map(self) -> None:
+        """Scroll so the map (not its neighbours' margin) is in the middle."""
+        c = self.canvas
+        doc = c.session.doc
+        self.horizontalScrollBar().setValue(round(c.origin.x() + doc.width * c.cw / 2 - self.viewport().width() / 2))
+        self.verticalScrollBar().setValue(round(c.origin.y() + doc.height * c.ch / 2 - self.viewport().height() / 2))
 
     def zoom_step(self, step: int, anchor: QPoint | None = None) -> None:
         current = self.canvas.zoom
@@ -656,11 +894,14 @@ class MapView(QScrollArea):
         self.set_zoom(target, anchor)
 
     def fit(self) -> None:
-        """Largest zoom level at which the whole map fits in the window."""
+        """Largest zoom level at which the whole map, and the edges of its neighbours, fit in the window."""
         doc = self.canvas.session.doc
+        left, top, right, bottom = self.canvas.margins
+        cols, rows = doc.width + left + right, doc.height + top + bottom
         room = self.viewport().size()
         best = ZOOM_LEVELS[0]
         for z in ZOOM_LEVELS:
-            if doc.width * round(doc.tile_width * z) <= room.width() and doc.height * round(doc.tile_height * z) <= room.height():
+            if cols * round(doc.tile_width * z) <= room.width() and rows * round(doc.tile_height * z) <= room.height():
                 best = z
         self.set_zoom(best)
+        self.center_on_map()

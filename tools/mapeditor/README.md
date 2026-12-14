@@ -11,9 +11,10 @@ It reopens the last project with the maps you had open. Press **F1** in the edit
 | Layer | Grid? | Purpose |
 |---|---|---|
 | **Base** (fixed, always bottom) | yes | ground tiles |
+| **Detail** (fixed, always just above Base) | yes | things on the ground: flowers, rocks, signs, fences. Where a tile is see-through, the Base tile under it shows. Its tiles' collision counts, like Base's |
 | custom tile layers (any number) | yes | decoration, walls; put one above Objects to draw over the player (roofs, tree tops) |
 | **Objects** (fixed) | no | free-positioned tile sprites, **zones** (rectangles: doors, triggers) and **points** (spawns), each with a name, a type and typed custom properties |
-| **Collision** (fixed, always top) | yes | `TileFlags.hpp` bits per cell, shown as a coloured overlay, not drawn by the game |
+| **Collision** (fixed, always top) | yes | `TileFlags.hpp` bits per cell, shown as a coloured overlay, not drawn by the game. Adds to the collision tiles have of their own (see [Tile collision and animations](#tile-collision-and-animations)) |
 
 ## Projects, tabs and the World
 
@@ -48,6 +49,27 @@ whose map is missing. Moves are saved to `world.json` at once and have their own
 World tab is showing). Double-click a map to open it.
 
 [Laying out the world](#laying-out-the-world) below covers where to put the overworld, houses and dungeons.
+
+### Seeing the maps next to this one
+
+When you edit a map that has other maps next to it in the World (left, right, above, below, or on a corner), the
+map tab shows the 6 tiles of each one nearest the shared edge, greyed out, past the map's own edges. A thin white
+line marks where this map ends. A road, river or wall can be carried on across the seam without counting cells.
+Tiles are drawn from the neighbour's tile layers as they are now, unsaved edits in its tab included, and animated
+tiles move with this map's when both use the same tileset.
+
+**Click a tile on a neighbour to pick it**, then paint with it here: the brush, eraser, rectangle and fill tools
+all pick there instead of painting (right-click picks with any tool, as on the map). It picks the tile you see on
+top in that cell, and selects the same layer on this map: a flower on the neighbour's Detail layer selects Detail
+here, its grass selects Base, a tile on its "Roof" layer selects this map's "Roof" layer. If this map has no layer
+with that name, the tile is still picked, the active layer stays, and the status bar says so. The cell is outlined
+in yellow before you click, and the status bar says which tile and layer you'd get. Nothing is picked from a map
+with another tileset or tile size, since its tile numbers would show other pictures here. To bring over a whole block, copy and paste it (see
+[Copying cells between maps](#copying-cells-between-maps)).
+
+The neighbours themselves never change: painting, filling and pasting change this map's cells only. Hovering a
+neighbour shows its name and the cell under the cursor; double-click it to open that map with that cell in view. **View > Neighbouring Maps** (`N`) turns it off and on.
+**Zoom to Fit** (`Ctrl+0`) fits the margins too. The margin size is `NEIGHBOUR_MARGIN` in `ui/map_canvas.py`.
 
 ### Deleting a map
 
@@ -126,7 +148,73 @@ Zones drawn partly off the map are trimmed to it. Cancelling leaves nothing behi
 Renaming a map file is not handled: doors that lead to it by its old name show up as broken in Check Doors, where
 you can point them at the new name.
 
-Tile animations belong to tile ids (like Tiled). Every cell or tile object using an animated tile plays it, the map preview animates live, and a ▶ badge marks animated cells (View > Animation Markers, `M`).
+## Copying cells between maps
+
+1. Pick the **Select** tool (`S`) with a tile layer, Base, Detail or Collision active, and drag over the cells to
+   copy. `Ctrl+A` selects the whole map.
+2. **Edit > Copy Cells** (`Ctrl+C`) copies those cells from every visible tile layer and the Collision layer. Hide
+   a layer in the Layers panel first to leave it out, for example to copy only the ground.
+3. Switch to the map they go to (or stay on this one), **Edit > Paste Cells** (`Ctrl+V`), and click where the
+   top-left cell goes. The cells follow the cursor until you click, and each click pastes them again. `Esc` stops.
+
+Each copied layer is pasted into the same layer: Base into Base, Detail into Detail, Collision into Collision, and
+a tile layer into the tile layer with the same name. A map without that tile layer gets nothing from it (the status
+bar says which), and hidden or locked layers aren't changed. The pasted cells match the copied ones exactly, empty
+cells included. Objects such as doors and tile objects aren't copied. A paste is one undo step.
+
+Tile numbers only show the same pictures on a map with the same tileset image and tile size. Pasting onto a map
+with another tileset works, but the status bar warns that the tiles will look different.
+
+## Tile collision and animations
+
+Collision and animations belong to the tile, not to one map. Set them once and every map that uses the tileset
+gets them, including maps you make later.
+
+**Right-click a tile in the Tileset panel** for its menu:
+
+- **Solid, Water, Damage, Interactive, Slow** turn that flag on or off for the tile. **No collision** clears them.
+- **Create animation of tile N...** (or **Edit**) opens the animation editor for it.
+
+To change many tiles at once, drag over them in the tileset to select them, then right-click one of the selected
+tiles: the collision items change every selected tile. Right-clicking a tile outside the selection changes only
+that tile.
+
+In the Tileset panel, tiles with collision are tinted in their flag's colour and show the flags' letters (`S`
+Solid, `W` Water, `D` Damage, `I` Interactive, `L` Slow). The collision button next to the zoom box hides or
+shows that. Hovering a tile shows its collision and animation.
+
+On the map, a cell's collision is the collision of its **Base and Detail tiles** plus whatever is painted on the
+Collision layer. A rock on the Detail layer whose tile is Solid blocks the player, whatever grass is under it.
+The overlay outlines cells whose collision comes only from their tiles with a dashed line; painted cells have a
+solid outline. Painting the Collision layer only adds flags, and erasing it can't remove a tile's own flags (the
+status bar says so): change the tile instead. Use the Collision layer for one-off spots, such as an invisible wall
+or a single walkable rock.
+
+Only the Base and Detail layers count, in the editor and in the game. A tile on a custom tile layer or placed
+as a tile object adds no collision.
+
+Every cell or tile object showing an animated tile plays its animation, on every tile layer. The map preview
+animates live, and a ▶ badge marks animated cells (View > Animation Markers, `M`).
+
+### Where they are saved
+
+In a file next to the tileset image, named after it: `tileset.png` keeps its tiles' collision and animations in
+`tileset.png.tiles.json`. Copy or commit that file with the image and every map that uses the image, on any
+computer, has them. Without it, the image's tiles have no collision and no animations.
+
+Each change is saved to that file at once (there is nothing to save in the map) and is one step of the undo
+history of the map you made it on: `Ctrl+Z` there undoes it and saves the file again. A map with no other changes
+stays saved; no `*` appears on its tab.
+
+The file is for one tile size (16 x 16 here). A map that cuts the same image into another tile size doesn't use
+it; changing a tile's collision on such a map says why in the status bar.
+
+### Animations made before this
+
+Maps used to keep their own animations. When the editor reads a map that still has some (opening the project
+reads every map), it moves the animations its tileset's file doesn't have yet into that file, then saves the map
+without them. The status bar says what moved. If the file already has a different animation for the same tile,
+the file's animation is kept.
 
 ## Laying out the world
 
@@ -213,9 +301,11 @@ mapeditor/
   model/              pure Python, no Qt: unit-testable
     document.py       MapDocument, GridLayer, ObjectLayer, MapObject, Frame, frame_at()
     edits.py          Stamp + grid algorithms (brush, rectangle, flood fill, lines)
+    clip.py           copying a rectangle of cells and pasting it, on the same map or another one
     doors.py          door links, map names, arrival checks, door pairs, Check Doors
     project.py        Project (world.json), the world grid (cells, snapping, free cells), seams, overlap
     fileio.py         JSON load/save, legacy conversion, validation
+    tiles.py          tile properties (collision, animations) in <image>.tiles.json, shared by maps (TileLibrary)
     flags.py          collision flags (must match src/TileFlags.hpp)
     cpp.py            optional C++ snippet export / tile.hpp name import
   ui/
@@ -227,7 +317,7 @@ mapeditor/
                       maps, keeping door pairs in step, world.json positions, deleting maps
     world_view.py     the World tab (the grid, moving maps between cells, new map in a cell)
     project_panel.py  the Project panel
-    tools.py          Select, Brush, Eraser, Fill, Rectangle, Point, Door, Picker
+    tools.py          Select, Brush, Eraser, Fill, Rectangle, Point, Door, Picker, Paste
     map_canvas.py     drawing (layers, animation, markers, overlay) + mouse/zoom/pan
     main_window.py    menus, toolbars, docks, files, settings
     tileset_panel.py  layers_panel.py  properties_panel.py  collision_panel.py
@@ -240,6 +330,12 @@ How data flows: a panel or tool builds an undo command → `session.push(cmd)` �
 (only for the tab on screen) → views repaint. Live drags (brush strokes, moving objects) change the document
 directly, then push one command with `applied=True` when the mouse is released.
 
+Tile properties are shared: `session.library` gives every map that uses a tileset the same `TileProperties`
+(`doc.tile_properties`). `TilePropertiesCommand`, pushed with `session.push_tiles()`, changes it, writes the
+`.tiles.json` on redo and undo, and `session.notify_tiles()` repaints every map using it. Code that needs a cell's
+collision calls `doc.flags_at(x, y)` (Base and Detail tiles plus painted flags), not the Collision layer, and animations come
+from `doc.tile_animations`.
+
 `session.push()` first asks `Workspace.follow_up()` for edits that go with the command (deleting a door's door
 back, moving its arrival). Edits on other maps are pushed on their tabs' undo stacks and linked: undoing or redoing
 one also undoes or redoes the others, as long as each is the latest edit on its own stack.
@@ -250,13 +346,44 @@ and to `src/TileFlags.hpp`.
 
 ## File format (version 2)
 
-See the docstring at the top of `model/fileio.py` for the full layout. Grids (`tiles`, `flags`) are
+The full layout, with every field, is in [`docs/map-format.md`](../../docs/map-format.md). Grids (`tiles`, `flags`) are
 row-major, written one map row per line, with -1 for an empty tile. Object coordinates are pixels from the top-left.
 The tileset path is relative to the map file.
 
-The file also keeps **`cells`** (`[Base tile, Collision flags]` per cell, the version 1 layout), because that's what
-the game's current `MapLoader` reads. Once the game reads `layers`, set `WRITE_LEGACY_CELLS = False` in
-`model/fileio.py`. Old version 1 maps open fine and are converted when saved.
+Layers are listed bottom to top; Base is always first and the Detail layer (`"kind": "detail"`) second. Maps saved
+before the Detail layer existed get an empty one when the editor opens them, and keep it when saved.
+
+The file also keeps **`cells`** (`[Base tile, Collision flags]` per cell, the version 1 layout). The game used
+to read it; it reads `layers` now, so `WRITE_LEGACY_CELLS = False` in `model/fileio.py` would stop the editor
+writing it. Old version 1 maps open fine and are converted when saved. The flags in `cells` are only the
+painted ones; tiles' own flags are in the tileset's file. A map's `animations` list is empty unless its tileset
+file couldn't be written.
+
+## Tile properties file (`<image>.tiles.json`)
+
+```json
+{
+  "format": "classclass-tiles",
+  "version": 1,
+  "tile_width": 16,
+  "tile_height": 16,
+  "tiles": [
+    {"tile": 1441, "flags": 1},
+    {"tile": 1503, "flags": 2}
+  ],
+  "animations": [
+    {"tile": 220, "frames": [{"tile": 220, "duration": 550}, {"tile": 221, "duration": 550}]}
+  ]
+}
+```
+
+`flags` are the `TileFlags.hpp` bits, as in the Collision layer: 1 Solid, 2 Water, 4 Damage, 8 Interactive, 16 Slow,
+added together. Only tiles with flags are listed, one per line. `animations` uses the same layout as a map's.
+
+The game's `MapLoader::load()` reads it after the map: it looks for the map's tileset path plus `.tiles.json`
+(`assets/tileset.png.tiles.json`), adds each tile's flags to every cell whose Base or Detail tile it is, and uses the file's
+animation for a tile over one the map has. A missing file adds nothing. A broken file stops the map from loading,
+with the reason on stderr. A file for another tile size is ignored, with a warning.
 
 ## world.json
 

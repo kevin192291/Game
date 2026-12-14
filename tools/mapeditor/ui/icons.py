@@ -154,6 +154,19 @@ def _layer_base(p):
     p.setBrush(QColor('#81c784')); p.drawRect(QRectF(5, 6, 22, 3))
 
 
+def _layer_detail(p):
+    """Ground with a flower and a rock on it."""
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor('#8d6e63')); p.drawRect(QRectF(5, 20, 22, 7))
+    p.setBrush(QColor('#81c784')); p.drawRect(QRectF(5, 18, 22, 3))
+    p.setBrush(QColor('#90a4ae')); p.drawEllipse(QRectF(17, 11, 10, 8))
+    p.setBrush(QColor('#66bb6a')); p.drawRect(QRectF(9.2, 10, 1.6, 9))
+    p.setBrush(QColor('#ffd54f'))
+    for dx, dy in ((-2.6, 0), (2.6, 0), (0, -2.6), (0, 2.6)):
+        p.drawEllipse(QPointF(10 + dx, 8 + dy), 2.1, 2.1)
+    p.setBrush(QColor('#ff8a65')); p.drawEllipse(QPointF(10, 8), 1.6, 1.6)
+
+
 def _layer_tiles(p):
     p.setPen(Qt.NoPen)
     for (x, y), c in zip(((5, 5), (17, 5), (5, 17), (17, 17)), ('#90a4ae', '#607d8b', '#607d8b', '#90a4ae')):
@@ -236,6 +249,18 @@ def _world(p):
     p.setPen(_pen(2.6, ACCENT)); p.drawLine(QPointF(16, 6), QPointF(16, 27))
 
 
+def _neighbours(p):
+    """A map with the maps around it, greyed out."""
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor('#4a4d55'))
+    for x in (3, 12.5, 22):
+        for y in (3, 12.5, 22):
+            if (x, y) != (12.5, 12.5):
+                p.drawRect(QRectF(x, y, 7, 7))
+    p.setPen(_pen(1.8, ACCENT)); p.setBrush(QColor('#2e5d4b'))
+    p.drawRect(QRectF(10.5, 10.5, 11, 11))
+
+
 def _link(p):
     """Two linked doors."""
     p.setPen(_pen(2.4)); p.setBrush(Qt.NoBrush)
@@ -263,10 +288,11 @@ _PAINTERS = {
     'unlock': lambda p: _lock(p, True), 'add': _plus, 'remove': _minus, 'up': lambda p: _arrow(p, True),
     'down': lambda p: _arrow(p, False), 'duplicate': _duplicate, 'play': _play, 'film': _film, 'grid': _grid,
     'markers': _markers, 'layers': _layers, 'highlight': lambda p: _layers(p, True), 'snap': _snap,
-    'layer_base': _layer_base, 'layer_tiles': _layer_tiles, 'layer_objects': _layer_objects,
+    'layer_base': _layer_base, 'layer_detail': _layer_detail, 'layer_tiles': _layer_tiles,
+    'layer_objects': _layer_objects,
     'layer_collision': _layer_collision, 'new': _new, 'open': _open, 'save': _save, 'undo': _undo,
     'redo': lambda p: _undo(p, True), 'zoom_in': _zoom, 'zoom_out': lambda p: _zoom(p, '-'), 'fit': _fit, 'map': _map, 'door': _door,
-    'star': _star, 'world': _world, 'link': _link, 'save_all': _save_all,
+    'star': _star, 'world': _world, 'link': _link, 'save_all': _save_all, 'neighbours': _neighbours,
 }
 
 

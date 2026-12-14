@@ -1,5 +1,7 @@
 """The tileset: pick tiles to paint (drag for a multi-tile stamp). Animated tiles carry a
-play badge. The same view, in 'frames' mode, is the frame picker of the animation editor."""
+play badge, and tiles with collision are tinted in their flag's colour. Right-click a tile to
+change its collision or animation: they belong to the tile, on every map that uses the tileset
+(model/tiles.py). The same view, in 'frames' mode, is the frame picker of the animation editor."""
 from __future__ import annotations
 
 from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, pyqtSignal
@@ -9,7 +11,9 @@ from PyQt5.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea,
 
 from ..model import Stamp
 from ..model.edits import normalized
+from ..model.flags import FLAGS, describe, flag_letters, primary_flag
 from . import theme
+from .commands import TilePropertiesCommand
 from .icons import icon
 
 
@@ -32,6 +36,8 @@ class TilesetView(QWidget):
         session.documentReplaced.connect(self.refresh)
         session.stampChanged.connect(self.update)
         session.animationsChanged.connect(self.update)
+        session.tilesChanged.connect(self.update)
+        session.viewOptionsChanged.connect(self.update)
         self.refresh()
 
     @property
@@ -74,7 +80,10 @@ class TilesetView(QWidget):
         for r in range(ts.rows + 1):
             p.drawLine(0, r * size.height(), self.width(), r * size.height())
 
-        for tile in session.doc.animations:
+        props = session.doc.tile_properties
+        if self.mode == 'stamp' and session.show_tile_flags and props is not None and props.usable:
+            self._paint_flags(p, props.flags, event.rect())
+        for tile in session.doc.tile_animations:
             if ts.has(tile):
                 self._badge(p, QRectF(self.tile_rect(tile)))
 
@@ -84,7 +93,7 @@ class TilesetView(QWidget):
                 self._frame(p, rect, theme.TILE_SELECTION, 3)
         else:
             base = session.current_tile
-            frames = session.doc.animations.get(base, [])
+            frames = session.doc.tile_animations.get(base, [])
             font = QFont(self.font())
             font.setPixelSize(10)
             font.setBold(True)
@@ -100,6 +109,34 @@ class TilesetView(QWidget):
                 self._frame(p, self.tile_rect(base), theme.TILE_SELECTION, 3)
         if self._hover is not None:
             self._frame(p, self.tile_rect(self._hover), '#ffffff', 1)
+
+    def _paint_flags(self, p: QPainter, flags: dict[int, int], clip: QRect) -> None:
+        """Tiles with collision: tinted in their main flag's colour, with the flags' letters if there's room."""
+        ts, size = self.session.tileset, self.tile_size
+        letters = size.width() >= 24 and size.height() >= 20
+        if letters:
+            font = QFont(self.font())
+            font.setPixelSize(10)
+            font.setBold(True)
+            p.setFont(font)
+        p.setBrush(Qt.NoBrush)
+        for tile, value in flags.items():
+            rect = self.tile_rect(tile)
+            if not value or not ts.has(tile) or not rect.intersects(clip):
+                continue
+            flag = primary_flag(value)
+            color = QColor(flag.color if flag else '#ffffff')
+            fill = QColor(color)
+            fill.setAlpha(70)
+            p.fillRect(rect, fill)
+            p.setPen(QPen(color, 1))
+            p.drawRect(rect.adjusted(1, 1, -2, -2))
+            if letters:
+                text = flag_letters(value)
+                box = QRect(rect.left() + 2, rect.bottom() - 12, 7 * len(text) + 4, 11)
+                p.fillRect(box, QColor(0, 0, 0, 170))
+                p.setPen(QColor('white'))
+                p.drawText(box, Qt.AlignCenter, text)
 
     def _stamp_rect(self) -> QRect | None:
         """The selected stamp, or the rectangle being dragged."""
@@ -186,10 +223,16 @@ class TilesetView(QWidget):
             if tile is None:
                 QToolTip.hideText()
             else:
-                frames = self.session.doc.animations.get(tile)
+                doc = self.session.doc
+                frames = doc.tile_animations.get(tile)
+                flags = doc.tile_flags(tile)
                 text = f'Tile {tile}'
+                if flags:
+                    text += f'\nCollision: {describe(flags)}'
                 if frames:
                     text += f'\nAnimated: {len(frames)} frames, {sum(f.duration for f in frames)} ms loop'
+                if self.mode == 'stamp':
+                    text += '\nRight-click to set its collision or animation (for every map).'
                 QToolTip.showText(ev.globalPos(), text, self)
             return True
         return super().event(ev)
@@ -213,6 +256,13 @@ class TilesetPanel(QWidget):
         self.zoom.setCurrentIndex(1)
         self.zoom.setToolTip('Tileset zoom')
         header.addWidget(self.zoom)
+        self.show_flags = QToolButton()
+        self.show_flags.setIcon(icon('layer_collision'))
+        self.show_flags.setCheckable(True)
+        self.show_flags.setChecked(session.show_tile_flags)
+        self.show_flags.setToolTip("Show the tiles' collision. Right-click a tile to change it.")
+        self.show_flags.toggled.connect(lambda on: session.set_view_option('show_tile_flags', on))
+        header.addWidget(self.show_flags)
         self.animate = QToolButton()
         self.animate.setIcon(icon('film'))
         self.animate.setToolTip('Edit the animation of the selected tile (A)')
@@ -234,7 +284,8 @@ class TilesetPanel(QWidget):
         self.zoom.currentIndexChanged.connect(lambda i: self.view.set_zoom(i + 1))
         self.view.tileMenuRequested.connect(self._tile_menu)
         self._open_animation_editor = open_animation_editor
-        for signal in (session.tilesetChanged, session.stampChanged, session.animationsChanged, session.documentReplaced):
+        for signal in (session.tilesetChanged, session.stampChanged, session.animationsChanged, session.documentReplaced,
+                       session.tilesChanged):
             signal.connect(self.refresh)
         self.refresh()
 
@@ -252,17 +303,72 @@ class TilesetPanel(QWidget):
         elif stamp.width * stamp.height > 1:
             text = f'Stamp: {stamp.width} x {stamp.height} tiles from tile {stamp.first}'
         else:
-            frames = s.doc.animations.get(stamp.first)
+            frames = s.doc.tile_animations.get(stamp.first)
+            flags = s.doc.tile_flags(stamp.first)
             text = f'Tile {stamp.first}'
+            if flags:
+                text += f'  ·  {describe(flags)}'
             if frames:
                 text += f'  ·  animated, {len(frames)} frames'
         self.footer.setText(text + f'   ({ts.count} tiles)' if ts.ok else text)
 
-    def _tile_menu(self, tile: int, pos: QPoint) -> None:
+    # --- right-click menu ------------------------------------------------------------------------------
+    def menu_tiles(self, tile: int) -> list[int]:
+        """The tiles the right-click menu's collision items change: every selected tile if `tile` is
+        one of several selected, otherwise just `tile`."""
+        selected = sorted({t for t in self.session.stamp.values if t >= 0})
+        return selected if tile in selected and len(selected) > 1 else [tile]
+
+    def tile_menu(self, tile: int) -> QMenu:
+        s = self.session
+        tiles = self.menu_tiles(tile)
+        props = s.doc.tile_properties
         menu = QMenu(self)
-        animated = tile in self.session.doc.animations
-        action = menu.addAction(icon('film'), f'{"Edit" if animated else "Create"} animation of tile {tile}...')
-        chosen = menu.exec_(pos)
-        if chosen is action:
-            self.session.select_tile(tile)
-            self._open_animation_editor()
+        what = f'tile {tile}' if len(tiles) == 1 else f'the {len(tiles)} selected tiles'
+        where = f'every map that uses {props.image_name}' if props is not None else 'every map'
+        title = menu.addAction(icon('layer_collision'), f'Collision of {what}:')
+        title.setEnabled(False)
+        title.setToolTip(f'Saved with the tileset, for {where}')
+        for flag in FLAGS:
+            action = menu.addAction(f'{flag.label}   ({flag.cpp_name})')   # no icon: Qt then shows a real checkbox
+            action.setCheckable(True)
+            action.setChecked(all(s.doc.tile_flags(t) & flag.mask for t in tiles))
+            action.triggered.connect(lambda on, f=flag: self.set_flag(tiles, f.mask, on))
+        clear = menu.addAction('No collision', lambda: self.set_flag(tiles, 0, False))
+        clear.setEnabled(any(s.doc.tile_flags(t) for t in tiles))
+        menu.addSeparator()
+        animated = tile in s.doc.tile_animations
+        menu.addAction(icon('film'), f'{"Edit" if animated else "Create"} animation of tile {tile}...',
+                       lambda: self._animate(tile))
+        return menu
+
+    def _tile_menu(self, tile: int, pos: QPoint) -> None:
+        self.tile_menu(tile).exec_(pos)
+
+    def _animate(self, tile: int) -> None:
+        self.session.select_tile(tile)
+        self._open_animation_editor()
+
+    def set_flag(self, tiles: list[int], mask: int, on: bool) -> None:
+        """Turn the flag(s) in `mask` on or off for `tiles`, on every map that uses the tileset.
+        mask=0 with on=False clears all of their flags."""
+        s = self.session
+        props = s.editable_tiles()
+        if props is None:
+            return
+        changes = {}
+        for tile in tiles:
+            old = props.flags.get(tile, 0)
+            new = (old | mask) if on else (old & ~mask if mask else 0)
+            if new != old:
+                changes[tile] = new
+        if not changes:
+            return
+        what = f'tile {tiles[0]}' if len(tiles) == 1 else f'{len(changes)} tiles'
+        if not mask:
+            text = f'Clear collision of {what}'
+        else:
+            label = ' + '.join(f.label for f in FLAGS if f.mask & mask)
+            text = f'{label} {"on" if on else "off"} for {what}'
+        s.push_tiles(TilePropertiesCommand(s, props, text, flags=changes))
+        s.message.emit(f'{text}, on every map that uses {props.image_name} (saved in {props.name}).')

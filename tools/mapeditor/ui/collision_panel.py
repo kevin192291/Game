@@ -1,4 +1,5 @@
-"""Collision panel: which flags the brush paints on the Collision layer, plus a colour legend."""
+"""Collision panel: which flags the brush paints on the Collision layer, plus a colour legend.
+Tiles' own collision is set from the Tileset panel (right-click a tile)."""
 from __future__ import annotations
 
 from PyQt5.QtGui import QColor, QIcon, QPixmap
@@ -51,7 +52,8 @@ class CollisionPanel(QWidget):
             box.blockSignals(False)
         active = self.session.active_layer is self.session.doc.collision
         where = 'Right-click a cell to pick its flags.' if active else 'Select the Collision layer (Ctrl+3) to paint.'
-        self.summary.setText(f'Paints: <b>{describe(value)}</b><br>{where}')
+        self.summary.setText(f'Paints: <b>{describe(value)}</b><br>{where}<br>'
+                             'Dashed cells get it from their Base or Detail tile: right-click the tile in the Tileset panel.')
 
     def _changed(self) -> None:
         value = sum(flag.mask for box, flag in zip(self.boxes, FLAGS) if box.isChecked())

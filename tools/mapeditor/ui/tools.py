@@ -5,11 +5,12 @@ commands. Which layer kinds a tool works on is in `kinds`.
 
 Hovering shows a mockup of what a click would do: preview_cells() / preview_objects() say what
 would change, and the canvas draws that in place of the real cells, inside the normal layer
-order (so layers above still cover it). paint() only adds the outline on top.
+order (so layers above still cover it). A tool that changes several layers at once (Paste) says
+so in preview_layers() instead. paint() only adds the outline on top.
 The toolbar disables tools that don't apply to the active layer.
 
     tool          tile layers / Base     Collision          Objects
-    Select (S)    -                      -                  select, move, resize
+    Select (S)    select cells           select cells       select, move, resize
     Brush (B)     paint the stamp        paint flags        place tile objects
     Eraser (E)    clear cells            clear flags        delete objects
     Fill (F)      bucket fill            bucket fill        -
@@ -17,6 +18,7 @@ The toolbar disables tools that don't apply to the active layer.
     Point (P)     -                      -                  place a point (spawns)
     Door (D)      (switches to Objects)  (switches)         draw a door zone, then pick where it leads
     Picker (I)    pick a tile            pick flags         pick a tile object's tile
+    Paste         put copied cells down, on every layer they were copied from (Edit > Paste, Ctrl+V)
 """
 from __future__ import annotations
 
@@ -27,13 +29,14 @@ from PyQt5.QtCore import QRectF, Qt
 from PyQt5.QtGui import QColor, QPainter, QPen
 
 from ..model import EMPTY_TILE, LayerKind, MapObject
+from ..model.clip import clamp_rect, matching_layer, missing_layers, paste_changes
 from ..model.doors import clamp_zone
 from ..model.edits import flood_changes, line, normalized, rect_changes, stamp_changes
 from ..model.flags import describe
 from . import theme
-from .commands import AddObjectsCommand, ChangeObjectCommand, EditCellsCommand, RemoveObjectsCommand
+from .commands import AddObjectsCommand, ChangeObjectCommand, EditCellsCommand, GroupCommand, RemoveObjectsCommand
 
-GRID_KINDS = frozenset({LayerKind.BASE, LayerKind.TILES, LayerKind.COLLISION})
+GRID_KINDS = frozenset({LayerKind.BASE, LayerKind.DETAIL, LayerKind.TILES, LayerKind.COLLISION})
 OBJECT_KINDS = frozenset({LayerKind.OBJECTS})
 
 
@@ -106,6 +109,14 @@ class Tool:
         """For the Objects layer: tile objects a click would place."""
         return []
 
+    def preview_layers(self) -> dict | None:
+        """For a tool that changes several layers: {layer: {cell index: value}}. None: see preview_cells()."""
+        return None
+
+    def escape(self) -> bool:
+        """Esc was pressed while not dragging. True if the tool used it (the canvas then does nothing else)."""
+        return False
+
     def _forget_preview(self) -> None:
         self._cache = None
 
@@ -170,20 +181,44 @@ def _push_cells(session, layer, changes: dict[int, int], text: str) -> None:
 
 class SelectTool(Tool):
     key, label, shortcut, icon = 'select', 'Select', 'S', 'select'
-    kinds = OBJECT_KINDS
+    kinds = GRID_KINDS | OBJECT_KINDS
     hints = {'objects': 'Click an object to select it. Drag to move it, or drag a rectangle\'s corner '
-                        'handle to resize it. Arrow keys nudge (Shift: a whole tile).'}
+                        'handle to resize it. Arrow keys nudge (Shift: a whole tile).',
+             'grid': 'Drag to select cells. Ctrl+C copies them from every visible layer; Ctrl+V pastes them, '
+                     'on this map or another one. Esc: select nothing.'}
 
     def __init__(self, session, canvas) -> None:
         super().__init__(session, canvas)
         self.mode = None
         self.before: dict | None = None
         self.grab = (0.0, 0.0)
+        self.anchor: tuple[int, int] | None = None   # where a cell selection drag started
+        self.previous: tuple | None = None           # the cell selection before it, for Esc
 
     def cursor(self) -> Qt.CursorShape:
-        return Qt.ArrowCursor
+        return Qt.CrossCursor if self.layer.is_grid else Qt.ArrowCursor
+
+    def escape(self) -> bool:
+        if self.session.cell_selection is None:
+            return False
+        self.session.set_cell_selection(None)
+        return True
+
+    # --- cells (tile layers and Collision) ---------------------------------------------------
+    def _select_cells(self, e: MapEvent) -> None:
+        x0, y0 = self.anchor
+        self.session.set_cell_selection(clamp_rect(self.doc, normalized(x0, y0, e.cx, e.cy)))
 
     def press(self, e: MapEvent) -> None:
+        if self.layer.is_grid:
+            self.previous = self.session.cell_selection
+            if self.doc.in_bounds(e.cx, e.cy):
+                self.anchor = (e.cx, e.cy)
+                self._select_cells(e)
+            else:
+                self.anchor = None
+                self.session.set_cell_selection(None)   # a click off the map selects nothing
+            return
         if not self.layer.visible:
             self.session.editable(self.layer)   # posts the 'layer is hidden' hint
             return
@@ -201,6 +236,9 @@ class SelectTool(Tool):
             self.grab = (e.px - target.x, e.py - target.y)
 
     def drag(self, e: MapEvent) -> None:
+        if self.anchor is not None:
+            self._select_cells(e)
+            return
         obj = self.session.selected
         if not self.mode or obj is None:
             return
@@ -220,6 +258,13 @@ class SelectTool(Tool):
             self.session.notify_object(obj)
 
     def release(self, e: MapEvent) -> None:
+        if self.anchor is not None:
+            self.anchor = None
+            rect = self.session.cell_selection
+            if rect is not None:
+                w, h = rect[2] - rect[0] + 1, rect[3] - rect[1] + 1
+                self.session.message.emit(f'Selected {w} x {h} cells. Ctrl+C copies them from every visible layer.')
+            return
         obj = self.session.selected
         if self.mode and obj is not None and obj.state() != self.before:
             text = 'Move object' if self.mode == 'move' else 'Resize object'
@@ -227,6 +272,10 @@ class SelectTool(Tool):
         self.mode, self.before = None, None
 
     def cancel(self) -> None:
+        if self.anchor is not None:
+            self.anchor = None
+            self.session.set_cell_selection(self.previous)
+            return
         obj = self.session.selected
         if self.mode and obj is not None and self.before:
             obj.apply(self.before)
@@ -234,6 +283,9 @@ class SelectTool(Tool):
         self.mode, self.before = None, None
 
     def hover(self, e: MapEvent) -> None:
+        if self.layer.is_grid:
+            self.canvas.setCursor(Qt.CrossCursor)
+            return
         selected = self.session.selected
         if selected is not None and self.canvas.on_resize_handle(selected, e):
             self.canvas.setCursor(Qt.SizeFDiagCursor)
@@ -339,10 +391,12 @@ class EraserTool(Tool):
         self.erasing_objects = False
         self.macro_open = False
         self.last = (0, 0)
+        self.kept_tile: int | None = None   # erased collision over a tile that has collision of its own
 
     def press(self, e: MapEvent) -> None:
         if not self.session.editable(self.layer):
             return
+        self.kept_tile = None
         if self.layer.is_grid:
             self.stroke = _Stroke(self.session, self.layer)
             self.last = (e.cx, e.cy)
@@ -363,6 +417,12 @@ class EraserTool(Tool):
         if self.stroke is not None:
             self.stroke.commit('Erase')
             self.stroke = None
+            if self.kept_tile is not None:
+                tile = self.kept_tile
+                self.session.message.emit(
+                    f'Tile {tile} has collision of its own ({describe(self.doc.tile_flags(tile))}), so its cells keep it. '
+                    'Right-click the tile in the Tileset panel to change it.')
+                self.kept_tile = None
         if self.macro_open:
             self.session.undo.endMacro()
         self.erasing_objects = self.macro_open = False
@@ -377,8 +437,12 @@ class EraserTool(Tool):
         return {self.doc.index(e.cx, e.cy): self.layer.empty}
 
     def _erase(self, x: int, y: int) -> None:
-        if self.doc.in_bounds(x, y):
-            self.stroke.set({self.doc.index(x, y): self.layer.empty})
+        doc = self.doc
+        if doc.in_bounds(x, y):
+            i = doc.index(x, y)
+            self.stroke.set({i: self.layer.empty})
+            if self.layer.kind is LayerKind.COLLISION:
+                self.kept_tile = next((t for t in doc.colliding_tiles(i) if doc.tile_flags(t)), self.kept_tile)
 
     def _erase_object(self, e: MapEvent) -> None:
         obj = self.canvas.object_at(e.px, e.py)
@@ -530,25 +594,64 @@ class PointTool(Tool):
         p.drawEllipse(c, 7, 7)
 
 
+@dataclass(frozen=True)
+class NeighbourPick:
+    """What a click on a greyed-out neighbouring map picks (PickerTool.neighbour_pick)."""
+    neighbour: object                 # workspace.Neighbour
+    cell: tuple[int, int]             # on the neighbour
+    tile: int | None = None           # None: nothing to pick there, and note says why
+    source: object = None             # the neighbour's layer the tile is on
+    target: object = None             # this map's matching layer, which becomes active (None: it has none)
+    note: str = ''
+
+
 class PickerTool(Tool):
     key, label, shortcut, icon = 'picker', 'Picker', 'I', 'picker'
     kinds = GRID_KINDS | OBJECT_KINDS
-    hints = {'grid': 'Click a cell to pick its tile (right-click does the same with any tool).',
+    hints = {'grid': 'Click a cell to pick its tile (right-click does the same with any tool). On a greyed-out '
+                     'neighbouring map it picks the tile on top and selects that layer here.',
              LayerKind.COLLISION: 'Click a cell to pick its flags.',
              'objects': 'Click a tile object to pick its tile.'}
 
     def press(self, e: MapEvent) -> None:
         self.pick(e)
 
+    def neighbour_pick(self, e: MapEvent) -> NeighbourPick | None:
+        """What picking at `e`, over a greyed-out neighbouring map, gets: the tile on top there (as it's
+        drawn: the topmost visible tile layer with a tile in that cell), and the layer it's on. None if `e`
+        isn't over a neighbour."""
+        found = self.canvas.neighbour_at(e.px, e.py)
+        if found is None:
+            return None
+        n, cell = found
+        doc, other = self.doc, n.doc
+        i = other.index(*cell)
+        source = next((l for l in reversed(other.layers) if l.is_tiles and l.visible and l.data[i] != EMPTY_TILE), None)
+        if source is None:
+            return NeighbourPick(n, cell, note=f'Nothing to pick: that cell of {n.name} has no tiles.')
+        if (other.tileset, other.tile_width, other.tile_height) != (doc.tileset, doc.tile_width, doc.tile_height):
+            return NeighbourPick(n, cell, source=source,
+                                 note=f'{n.name} uses another tileset or tile size, so its tile numbers would show '
+                                      'other pictures here.')
+        return NeighbourPick(n, cell, source.data[i], source, matching_layer(doc, source.kind, source.name))
+
     def pick(self, e: MapEvent) -> None:
         session, layer, doc = self.session, self.layer, self.doc
+        if not doc.in_bounds(e.cx, e.cy) and self.canvas.neighbour_at(e.px, e.py) is not None:
+            self._pick_from_neighbour(e)
+            return
         if layer.is_grid:
             if not doc.in_bounds(e.cx, e.cy):
                 return
             value = layer.data[doc.index(e.cx, e.cy)]
             if layer.kind is LayerKind.COLLISION:
                 session.set_brush_flags(value)
-                session.message.emit(f'Picked flags: {describe(value)}')
+                i = doc.index(e.cx, e.cy)
+                from_tile = doc.tile_flags_at(i)
+                tiles = ' and '.join(str(t) for t in doc.colliding_tiles(i) if doc.tile_flags(t))
+                extra = (f' (the cell also has {describe(from_tile)} from tile {tiles}, set in the Tileset panel)'
+                         if from_tile & ~value else '')
+                session.message.emit(f'Picked flags: {describe(value)}{extra}')
             elif value == EMPTY_TILE:
                 session.message.emit(f"That cell is empty on '{layer.name}'.")
             else:
@@ -559,6 +662,27 @@ class PickerTool(Tool):
             if obj is not None and obj.tile is not None:
                 session.select_tile(obj.tile)
                 session.message.emit(f'Picked tile {obj.tile}')
+
+    def _pick_from_neighbour(self, e: MapEvent) -> None:
+        """Take the tile on top there, and make the same layer of this map the active one, to carry on
+        painting it where it was."""
+        found = self.neighbour_pick(e)
+        if found is None:
+            return
+        session = self.session
+        if found.tile is None:
+            session.message.emit(found.note)
+            return
+        session.select_tile(found.tile)
+        x, y = found.cell
+        text = f"Picked tile {found.tile} from {found.neighbour.name}'s {found.source.name} layer (cell {x}, {y})"
+        if found.target is None:
+            text += (f". This map has no layer called '{found.source.name}' (add one in the Layers panel), so "
+                     f"'{session.active_layer.name}' stays active.")
+        else:
+            session.set_active_layer(found.target)   # its status bar hint comes first; this message replaces it
+            text += f", and selected {found.target.name} here."
+        session.message.emit(text)
 
 
 class DoorTool(Tool):
@@ -639,6 +763,62 @@ class DoorTool(Tool):
             _outline(p, canvas.cell_rect(e.cx, e.cy), theme.ACCENT, dashed=True)
 
 
+class PasteTool(Tool):
+    """Puts down the copied cells (session.clipboard), top-left corner on the cell under the cursor.
+    Each click pastes once more; Esc ends it. Not on the toolbar: Edit > Paste (Ctrl+V) starts it."""
+    key, label, shortcut, icon = 'paste', 'Paste', 'Ctrl+V', 'select'
+    kinds = GRID_KINDS | OBJECT_KINDS   # it pastes into the copied layers, whichever layer is active
+    hints = {'grid': 'Click to paste the copied cells (top-left corner at the cursor). Esc to stop.',
+             'objects': 'Click to paste the copied cells (top-left corner at the cursor). Esc to stop.'}
+
+    def __init__(self, session, canvas) -> None:
+        super().__init__(session, canvas)
+        self.on_done = None   # called when Esc ends pasting
+
+    def escape(self) -> bool:
+        if self.on_done is not None:
+            self.on_done()
+        return True
+
+    def _changes(self, e: MapEvent) -> dict:
+        """{layer: {cell: value}} for the layers the paste can change: visible and not locked."""
+        clip = self.session.clipboard
+        if clip is None:
+            return {}
+        return {layer: cells for layer, cells in paste_changes(self.doc, clip, e.cx, e.cy).items()
+                if layer.visible and not layer.locked}
+
+    def press(self, e: MapEvent) -> None:
+        clip, doc = self.session.clipboard, self.doc
+        if clip is None:
+            return
+        skipped = [l.name for l in paste_changes(doc, clip, e.cx, e.cy) if not l.visible or l.locked]
+        commands = []
+        for layer, cells in self._changes(e).items():
+            diff = {i: (layer.data[i], v) for i, v in cells.items() if layer.data[i] != v}
+            if diff:
+                commands.append(EditCellsCommand(self.session, layer, diff, 'Paste cells'))
+        if commands:
+            self.session.push(GroupCommand(self.session, f'Paste {clip.width} x {clip.height} cells', commands))
+        notes = []
+        if skipped:
+            notes.append(f'Not pasted into hidden or locked layers: {", ".join(skipped)}.')
+        missing = missing_layers(doc, clip)
+        if missing:
+            notes.append(f'This map has no layer called {", ".join(missing)}, so nothing was pasted from it.')
+        if notes:
+            self.session.message.emit(' '.join(notes))
+
+    def preview_layers(self) -> dict | None:
+        e = self.canvas.hover
+        return {} if e is None else self._changes(e)
+
+    def paint(self, p: QPainter) -> None:
+        e, clip = self.canvas.hover, self.session.clipboard
+        if e is not None and clip is not None:
+            self._stamp_outline(p, e.cx, e.cy, clip.width, clip.height)
+
+
 ALL_TOOLS = (SelectTool, BrushTool, EraserTool, FillTool, RectTool, PointTool, DoorTool, PickerTool)
 
 
@@ -646,4 +826,4 @@ def floor_div(value: float, size: int) -> int:
     return math.floor(value / size)
 
 
-__all__ = ['MapEvent', 'Tool', 'ALL_TOOLS', 'PickerTool', 'floor_div']
+__all__ = ['MapEvent', 'Tool', 'ALL_TOOLS', 'NeighbourPick', 'PasteTool', 'PickerTool', 'floor_div']

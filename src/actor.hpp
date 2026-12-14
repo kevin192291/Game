@@ -8,7 +8,7 @@
 #include <SFML/Graphics.hpp>
 #include <SFML/Graphics/Transformable.hpp>
 #include <SFML/Graphics/Drawable.hpp>
-#include "TileMap.hpp"
+#include "ICollisionWorld.hpp"
 
 class Actor : public sf::Drawable, public sf::Transformable
 {
@@ -32,7 +32,7 @@ private:
 protected:
     float pos_x;
     float pos_y;
-    Direction direction;
+    Direction direction = Direction::down;
     float speed;
     float jumpOffset = 0.0f;
 
@@ -53,7 +53,21 @@ public:
 
     void setMovementSource(std::unique_ptr<IMovementSource> source) { movementSource = std::move(source); }
 
-    void moveCharacter(const TileMap& map)
+    // Where the actor is in the world, in pixels: the middle of its body.
+    sf::Vector2f getCenter() const { return {pos_x, pos_y}; }
+
+    // Put the actor somewhere else at once (going through a door).
+    void setCenter(sf::Vector2f center)
+    {
+        pos_x = center.x;
+        pos_y = center.y;
+        body_.setPosition({pos_x, pos_y + jumpOffset});
+    }
+
+    Direction getDirection() const { return direction; }
+    void setDirection(Direction facing) { direction = facing; }
+
+    void moveCharacter(const ICollisionWorld& map)
     {
         if (!movementSource)
             return;

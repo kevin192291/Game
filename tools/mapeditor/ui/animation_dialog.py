@@ -3,7 +3,10 @@
 It edits the animation of the tile selected in the Tileset panel. Right-click that tile on the
 map (picker) or in the tileset to target it, and the header shows it large. Click tiles on the
 right to append frames; Shift-click appends the run of tiles up to the clicked one. Every
-change is an undo step, and the map preview plays the result straight away."""
+change is an undo step, and the map preview plays the result straight away.
+
+Animations belong to the tileset (its .tiles.json, model/tiles.py), so every map that uses it
+plays them, and each change is saved to that file at once."""
 from __future__ import annotations
 
 from PyQt5.QtCore import QSize, Qt
@@ -12,7 +15,7 @@ from PyQt5.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QHeaderVie
                              QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ..model import MAX_FRAME_MS, Frame, frame_at
-from .commands import SetAnimationCommand
+from .commands import TilePropertiesCommand
 from .icons import icon
 from .tileset_panel import TilesetView
 
@@ -44,10 +47,10 @@ class AnimationDialog(QDialog):
         self.base_title = QLabel()
         self.base_title.setObjectName('heading')
         titles.addWidget(self.base_title)
-        hint = QLabel('Every map cell with this tile plays the animation.\n'
-                      'To animate another tile, select it in the Tileset panel\nor right-click it on the map.')
-        hint.setObjectName('hint')
-        titles.addWidget(hint)
+        self.hint = QLabel()
+        self.hint.setObjectName('hint')
+        self.hint.setWordWrap(True)
+        titles.addWidget(self.hint)
         head.addLayout(titles, 1)
         self.preview = QLabel()
         self.preview.setFixedSize(PREVIEW, PREVIEW)
@@ -128,7 +131,8 @@ class AnimationDialog(QDialog):
         clear.clicked.connect(lambda: self._set([], 'Remove animation'))
         self.picker.tileClicked.connect(self._tile_clicked)
 
-        for signal in (session.stampChanged, session.animationsChanged, session.tilesetChanged, session.documentReplaced):
+        for signal in (session.stampChanged, session.animationsChanged, session.tilesetChanged, session.documentReplaced,
+                       session.tilesChanged):
             signal.connect(self.refresh)
         session.animationFrame.connect(self._update_preview)
         self.refresh()
@@ -139,12 +143,16 @@ class AnimationDialog(QDialog):
         return self.session.current_tile
 
     def frames(self) -> list[Frame]:
-        return list(self.session.doc.animations.get(self.base, []))
+        return list(self.session.doc.tile_animations.get(self.base, []))
 
     def _set(self, frames: list[Frame], text: str, select: list[int] | None = None) -> None:
         if frames == self.frames():
             return
-        self.session.push(SetAnimationCommand(self.session, self.base, frames, f'{text} (tile {self.base})'))
+        props = self.session.editable_tiles()
+        if props is None:
+            return
+        self.session.push_tiles(TilePropertiesCommand(self.session, props, f'{text} (tile {self.base})',
+                                                      animations={self.base: frames}))
         if select:
             self._select_rows(select)
 
@@ -156,6 +164,10 @@ class AnimationDialog(QDialog):
     def refresh(self) -> None:
         ts, base, frames = self.session.tileset, self.base, self.frames()
         self.base_title.setText(f'Animating tile {base}')
+        props = self.session.doc.tile_properties
+        where = f'every map that uses {props.image_name}' if props is not None else 'this map'
+        self.hint.setText(f'Every cell with this tile plays the animation, on {where}. '
+                          'To animate another tile, select it in the Tileset panel or right-click it on the map.')
         pm = ts.scaled(base, 48, 48)
         self.base_image.setPixmap(pm if pm is not None else icon('star').pixmap(32))
         total = sum(f.duration for f in frames)

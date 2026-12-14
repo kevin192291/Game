@@ -43,10 +43,14 @@ class StampAndEditTests(unittest.TestCase):
 
 
 class DocumentTests(unittest.TestCase):
-    def test_new_map_has_the_three_fixed_layers_in_order(self):
+    def test_new_map_has_the_four_fixed_layers_in_order(self):
         doc = MapDocument.new(4, 3)
-        self.assertEqual([l.kind for l in doc.layers], [LayerKind.BASE, LayerKind.OBJECTS, LayerKind.COLLISION])
+        self.assertEqual([l.kind for l in doc.layers],
+                         [LayerKind.BASE, LayerKind.DETAIL, LayerKind.OBJECTS, LayerKind.COLLISION])
         self.assertEqual(doc.base.data, [EMPTY_TILE] * 12)
+        self.assertEqual(doc.detail.data, [EMPTY_TILE] * 12)
+        self.assertTrue(doc.detail.is_tiles)
+        self.assertFalse(doc.detail.removable)
         self.assertEqual(doc.collision.data, [0] * 12)
         doc.check()
 
@@ -54,12 +58,15 @@ class DocumentTests(unittest.TestCase):
         doc = MapDocument.new(2, 2)
         decor = GridLayer('Decor', LayerKind.TILES, [EMPTY_TILE] * 4)
         doc.layers.insert(doc.insert_index_above(doc.objects), decor)   # above Objects, below Collision
-        self.assertEqual([l.name for l in doc.layers], ['Base', 'Objects', 'Decor', 'Collision'])
-        self.assertTrue(doc.can_move(decor, 1))
-        self.assertFalse(doc.can_move(decor, 0))     # nothing goes under Base
-        self.assertFalse(doc.can_move(decor, 3))     # nothing goes over Collision
-        self.assertFalse(doc.can_move(doc.base, 1))  # Base doesn't move
-        self.assertEqual(doc.insert_index_above(doc.collision), 3)
+        self.assertEqual([l.name for l in doc.layers], ['Base', 'Detail', 'Objects', 'Decor', 'Collision'])
+        self.assertTrue(doc.can_move(decor, 2))
+        self.assertFalse(doc.can_move(decor, 1))       # nothing goes between Base and Detail
+        self.assertFalse(doc.can_move(decor, 0))       # nothing goes under Base
+        self.assertFalse(doc.can_move(decor, 4))       # nothing goes over Collision
+        self.assertFalse(doc.can_move(doc.base, 1))    # Base doesn't move
+        self.assertFalse(doc.can_move(doc.detail, 2))  # nor does Detail
+        self.assertEqual(doc.insert_index_above(doc.collision), 4)
+        self.assertEqual(doc.insert_index_above(doc.base), 2)    # a new layer "above Base" goes above Detail
 
     def test_unique_layer_names(self):
         doc = MapDocument.new(1, 1)

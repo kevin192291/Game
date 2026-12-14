@@ -7,7 +7,7 @@ from pathlib import Path
 
 from mapeditor.model.project import (DEFAULT_CELL, FORMAT_NAME, Placement, Project, WorldFormatError, align_to_grid,
                                      cell_at, cell_of, default_cell, nearest_free_cell, occupied_cells, overlapping,
-                                     regrid, seams, snap, snap_to_cell, span)
+                                     neighbours, regrid, seams, snap, snap_to_cell, span)
 
 ROOM = (320, 240)
 
@@ -111,6 +111,19 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(sorted(seams([a, b, c, far])), [('a', 'b', 320, 80, 320, 240), ('a', 'c', 0, 240, 160, 240)])
         corner = Placement('corner', 320, 240, 16, 16)  # only touches a's corner: not a seam
         self.assertEqual(seams([a, corner]), [])
+
+    def test_neighbours_are_the_maps_around_one(self):
+        me = Placement('me', 320, 240, 320, 240)
+        around = [Placement(n, x, y, 320, 240) for n, x, y in (
+            ('top_left', 0, 0), ('top', 320, 0), ('top_right', 640, 0), ('left', 0, 240), ('right', 640, 240),
+            ('bottom_left', 0, 480), ('bottom', 320, 480), ('bottom_right', 640, 480))]
+        far = Placement('far', 1280, 240, 320, 240)            # one empty cell away
+        on_top = Placement('on_top', 400, 300, 50, 50)          # overlaps it: not a neighbour
+        found = neighbours([me, far, on_top] + around, 'me', (96, 96))
+        self.assertEqual(sorted(p.name for p in found), sorted(p.name for p in around))
+        self.assertEqual(neighbours([me, Placement('near', 700, 240, 320, 240)], 'me', (96, 96))[0].name, 'near')
+        self.assertEqual(neighbours([me, Placement('gap', 800, 240, 320, 240)], 'me', (96, 96)), [])
+        self.assertEqual(neighbours(around, 'me', (96, 96)), [])   # not in the world
 
     def test_overlapping(self):
         a = Placement('a', 0, 0, 320, 240)

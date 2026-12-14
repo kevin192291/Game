@@ -9,6 +9,11 @@ selection and active layer. The session always shows one of them (session.tab): 
 session.undo, session.selected and so on are that tab's, and switching tabs emits
 documentReplaced so every panel refreshes. Undo commands belong to the tab they were made on,
 so an edit to a map in the background (a door back, for example) never touches the map on screen.
+
+Tile properties (collision flags and animations of a tileset's tiles, model/tiles.py) are shared by
+every map that uses the tileset: session.library hands each map the same TileProperties. Edits to
+them go on the undo stack of the map on screen (push_tiles), are saved to the tileset's .tiles.json
+straight away, and show on every map that uses it.
 """
 from __future__ import annotations
 
@@ -17,8 +22,9 @@ from pathlib import Path
 from PyQt5.QtCore import QElapsedTimer, QObject, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QUndoCommand, QUndoGroup, QUndoStack
 
-from ..model import Layer, LayerKind, MapDocument, MapObject, Stamp, frame_at
+from ..model import Layer, LayerKind, MapDocument, MapObject, Stamp, frame_at, save_map
 from ..model.flags import FLAGS
+from ..model.tiles import TileLibrary, TileProperties, write_tile_properties
 from .tileset_image import TilesetImage
 
 ANIMATION_TICK_MS = 25
@@ -38,21 +44,34 @@ class MapTab(QObject):
         self.session = session
         self.undo = QUndoStack(self)
         self.undo.cleanChanged.connect(self._on_clean_changed)
+        self.undo.indexChanged.connect(self._skip_tile_edits)
         self.tileset = TilesetImage()
         self.view_state: tuple | None = None   # (zoom, scroll x, scroll y) while another tab is shown
         self.closed = False
+        self.tiles_note: str | None = None      # animations moved out of the map when it was opened
         self.reset(doc, path)
 
     def _on_clean_changed(self, _clean: bool) -> None:
         self.stateChanged.emit()
+
+    def _skip_tile_edits(self, index: int) -> None:
+        """Tile property edits are saved to the tileset's file, not the map's. If only they lie between
+        the saved state and now, the map file is still up to date: move the saved state here."""
+        clean = self.undo.cleanIndex()
+        if clean < 0 or clean == index:
+            return
+        if all(getattr(self.undo.command(i), 'keeps_map_clean', False) for i in range(min(index, clean), max(index, clean))):
+            self.undo.setClean()
 
     def reset(self, doc: MapDocument, path: Path | None) -> None:
         self.doc, self.path = doc, path
         self.undo.clear()
         self.active_layer: Layer = doc.base
         self.selected: MapObject | None = None
+        self.cell_selection: tuple[int, int, int, int] | None = None   # selected cells: left, top, right, bottom
         self.view_state = None
         self.tileset.load(doc.tileset, doc.tile_width, doc.tile_height)
+        self.tiles_note = self.session.attach_tiles(doc, path)
 
     @property
     def active(self) -> bool:
@@ -131,9 +150,15 @@ class MapTab(QObject):
     def notify_map_properties(self, tileset_changed: bool) -> None:
         if tileset_changed:
             self.tileset.load(self.doc.tileset, self.doc.tile_width, self.doc.tile_height)
+            self.session.library.attach(self.doc)
             if self.active:
+                self.session._tick()
                 self.session.tilesetChanged.emit()
+                self.session.animationsChanged.emit()
         self._emit('mapChanged')
+
+    def save_tiles(self, props: TileProperties) -> None:
+        self.session.save_tiles(props)
 
     def notify_tile_names(self) -> None:
         self._edited()   # nothing displays them yet; the command still marks the map as modified
@@ -145,6 +170,8 @@ class EditorSession(QObject):
     layersChanged = pyqtSignal()      # layer list, names, visibility or lock changed
     activeLayerChanged = pyqtSignal()
     selectionChanged = pyqtSignal()   # selected object
+    cellSelectionChanged = pyqtSignal()   # selected rectangle of cells (Select tool on a tile layer)
+    clipboardChanged = pyqtSignal()   # cells were copied
     objectChanged = pyqtSignal(object)
     animationsChanged = pyqtSignal()  # an animation was added, edited or removed
     animationFrame = pyqtSignal()     # some animated tile is now showing a different frame
@@ -157,11 +184,13 @@ class EditorSession(QObject):
     editDoorRequested = pyqtSignal(object, object)   # (existing zone or None, new zone (x, y, w, h) or None)
     tabsChanged = pyqtSignal()        # a tab was opened or closed, or its name or saved state changed
     tabEdited = pyqtSignal(object)    # MapTab whose document changed (on screen or in the background)
+    tilesChanged = pyqtSignal()       # some tileset's tile properties (collision, animations) changed
     goToDoorRequested = pyqtSignal(object, int)   # (map path, door object id): show that door
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.undo_group = QUndoGroup(self)
+        self.library = TileLibrary()
         self.tabs: list[MapTab] = []
         self.tab: MapTab = self.add_tab(MapDocument.new(), None)
         self.undo_group.setActiveStack(self.tab.undo)
@@ -170,6 +199,7 @@ class EditorSession(QObject):
         self.follow_up = None
         self.stamp = Stamp.single(0)
         self.brush_flags = FLAGS[0].mask
+        self.clipboard = None   # the cells copied last (model.clip.CellClip), shared by every tab
         # View options shared by the canvas and the menus.
         self.show_grid = True
         self.show_markers = True
@@ -177,6 +207,8 @@ class EditorSession(QObject):
         self.highlight_active = False
         self.snap_objects = False
         self.show_links = True        # door links on the map, and entrances from other maps
+        self.show_neighbours = True   # the edges of the maps around this one in the world, greyed out
+        self.show_tile_flags = True   # tiles' collision on the Tileset panel
 
         self._shown: dict[int, int] = {}   # animated tile -> tile it shows right now
         self._clock = QElapsedTimer()
@@ -218,6 +250,20 @@ class EditorSession(QObject):
     @selected.setter
     def selected(self, obj: MapObject | None) -> None:
         self.tab.selected = obj
+
+    @property
+    def cell_selection(self) -> tuple[int, int, int, int] | None:
+        return self.tab.cell_selection
+
+    def set_cell_selection(self, rect: tuple[int, int, int, int] | None) -> None:
+        """Select a rectangle of cells (left, top, right, bottom, inclusive), or nothing."""
+        if rect != self.tab.cell_selection:
+            self.tab.cell_selection = rect
+            self.cellSelectionChanged.emit()
+
+    def set_clipboard(self, clip) -> None:
+        self.clipboard = clip
+        self.clipboardChanged.emit()
 
     @property
     def dirty(self) -> bool:
@@ -276,8 +322,8 @@ class EditorSession(QObject):
 
     def _replaced(self) -> None:
         for signal in (self.documentReplaced, self.tilesetChanged, self.layersChanged, self.activeLayerChanged,
-                       self.selectionChanged, self.stampChanged, self.animationsChanged, self.mapChanged,
-                       self.pathChanged):
+                       self.selectionChanged, self.cellSelectionChanged, self.stampChanged, self.animationsChanged,
+                       self.mapChanged, self.pathChanged):
             signal.emit()
 
     def set_path(self, path: Path) -> None:
@@ -304,6 +350,62 @@ class EditorSession(QObject):
         if here:
             command = GroupCommand(self.tab, command.text(), [command] + here)
         push_linked([(self.tab, command)] + [(t, c) for t, c in follow if t is not self.tab])
+
+    # --- tile properties (shared by every map using the tileset) ----------------------------
+    def attach_tiles(self, doc: MapDocument, path: Path | None) -> str | None:
+        """Give a map that was just read its tileset's tile properties (TileLibrary.attach). If that
+        moved animations out of the map into the tileset's file, the map file is saved without them
+        (it matched the document otherwise). Returns a status message about it, or None."""
+        moved = self.library.attach(doc)
+        if moved is None:
+            return None
+        text = moved.text(path.stem if path is not None else 'this map')
+        if path is not None and doc.format_version >= 2:
+            try:
+                save_map(doc, path)
+            except OSError as e:
+                text += f' Could not save {path.name} without them: {e}.'
+        return text or None
+
+    def editable_tiles(self) -> TileProperties | None:
+        """The tile properties of the map on screen, if they can be changed. Otherwise posts why."""
+        doc = self.doc
+        props = doc.tile_properties
+        if props is None:
+            if doc.tileset is None:
+                self.message.emit('Tile collision and animations are saved next to the tileset image, and this map '
+                                  'has none yet (Map > Map Properties).')
+            else:
+                self.message.emit(f'{doc.tileset.name} was not found, so its tiles\' collision and animations '
+                                  'can\'t be changed.')
+            return None
+        if not props.usable:
+            self.message.emit(props.error)
+            return None
+        return props
+
+    def push_tiles(self, command: QUndoCommand) -> None:
+        """Push a TilePropertiesCommand on the map on screen's undo stack. It saves the tileset's file
+        itself; the map's own saved state is unaffected (MapTab._skip_tile_edits)."""
+        self.tab.undo.push(command)
+
+    def save_tiles(self, props: TileProperties) -> None:
+        try:
+            write_tile_properties(props)
+        except (OSError, ValueError) as e:
+            self.message.emit(f'Could not save {props.name}: {e}')
+        self.notify_tiles(props)
+
+    def notify_tiles(self, props: TileProperties) -> None:
+        """`props` changed: every map that uses that tileset looks (and collides) differently."""
+        for tab in self.tabs:
+            if tab.doc.tile_properties is props:
+                tab._edited()
+        self.tilesChanged.emit()
+        if self.doc.tile_properties is props:
+            self._tick()
+            self.animationsChanged.emit()
+            self.mapChanged.emit()
 
     # --- painting state ---------------------------------------------------------------------
     @property
@@ -358,7 +460,7 @@ class EditorSession(QObject):
     # --- animations -------------------------------------------------------------------------
     def shown_tile(self, tile: int) -> int:
         """The tile to draw for `tile` right now: its current frame if it's animated."""
-        frames = self.doc.animations.get(tile)
+        frames = self.doc.tile_animations.get(tile)
         if not frames:
             return tile
         return self._shown.get(tile, frames[0].tile)
@@ -368,7 +470,7 @@ class EditorSession(QObject):
 
     def _tick(self) -> None:
         ms = self._clock.elapsed()
-        animations = self.doc.animations
+        animations = self.doc.tile_animations
         changed = False
         for tile, frames in animations.items():
             shown = frame_at(frames, ms) if self.play_animations else frames[0].tile

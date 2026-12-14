@@ -244,7 +244,7 @@ class PropertiesPanel(QWidget):
         self.map_info.setText(
             f'<b>Map</b> {doc.width} x {doc.height} tiles, {doc.tile_width} x {doc.tile_height} px each<br>'
             f'<b>Tileset</b> {tileset}<br>'
-            f'<b>Layers</b> {len(doc.layers)}  ·  <b>Animated tiles</b> {len(doc.animations)}<br>'
+            f'<b>Layers</b> {len(doc.layers)}  ·  <b>Animated tiles</b> {len(doc.tile_animations)}<br>'
             f'<b>Objects</b> {counts["tile"]} tiles, {counts["rect"]} zones, {counts["point"]} points')
         if layer.kind is LayerKind.OBJECTS:
             text = (f"Active layer: {layer.name}. Select an object to edit its name, type and properties. "

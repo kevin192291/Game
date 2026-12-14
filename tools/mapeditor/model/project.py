@@ -281,6 +281,19 @@ def seams(placements: list[Placement]) -> list[tuple[str, str, int, int, int, in
     return out
 
 
+def neighbours(placements: list[Placement], name: str, margin: tuple[int, int]) -> list[Placement]:
+    """The maps that come within `margin` (x, y pixels) of the map called `name`: on the world grid, the
+    eight around it (left, right, above, below and the four corners). Maps that overlap it are left out."""
+    me = next((p for p in placements if p.name == name), None)
+    if me is None:
+        return []
+    mx, my = margin
+    left, top, right, bottom = me.x - mx, me.y - my, me.right + mx, me.bottom + my
+    return [p for p in placements
+            if p.name != name and p.x < right and left < p.right and p.y < bottom and top < p.bottom
+            and not (p.x < me.right and me.x < p.right and p.y < me.bottom and me.y < p.bottom)]
+
+
 def overlapping(placements: list[Placement]) -> set[str]:
     """Names of maps that overlap another map (which makes the world ambiguous)."""
     out = set()

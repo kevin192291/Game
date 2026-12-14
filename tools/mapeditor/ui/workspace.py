@@ -27,10 +27,20 @@ from PyQt5.QtWidgets import QUndoCommand, QUndoStack
 from ..model import MapDocument, MapFormatError, MapObject, load_map
 from ..model.doors import (DoorLink, arrival_in_front, doors, find_maps, is_door, link_of, map_name, map_path,
                            partner_of, with_link)
-from ..model.project import DEFAULT_CELL, Placement, Project, align_to_grid, cell_at, regrid
+from ..model.project import DEFAULT_CELL, Placement, Project, align_to_grid, cell_at, neighbours, regrid
 from .tileset_image import TilesetImage
 
 RESCAN_DELAY_MS = 300
+
+
+@dataclass(frozen=True)
+class Neighbour:
+    """A map next to the one on screen, in the world."""
+    name: str
+    path: Path
+    doc: MapDocument
+    dx: int   # where its top-left corner is, in pixels from the top-left corner of the map on screen
+    dy: int
 
 
 @dataclass
@@ -148,6 +158,8 @@ class Workspace(QObject):
         self._disk: dict[Path, tuple[float, MapDocument | str]] = {}
         self._tilesets: dict[tuple, TilesetImage] = {}
         self._links: list[Link] | None = None
+        self._notes: list[str] | None = None   # while open() reads every map: animations moved into tilesets
+        self.notes: list[str] = []              # what open() moved, until the window shows it (take_notes)
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(self._on_folder_changed)
         self._rescan_timer = QTimer(self)
@@ -156,6 +168,7 @@ class Workspace(QObject):
         self._rescan_timer.timeout.connect(self.rescan)
         session.tabEdited.connect(self._on_tab_edited)
         session.tabsChanged.connect(self._forget_links)
+        session.tilesChanged.connect(self._forget_links)
         session.follow_up = self.follow_up
 
     # --- project ----------------------------------------------------------------------------
@@ -168,6 +181,14 @@ class Workspace(QObject):
         self._watcher.addPath(str(project.folder))
         self.world_undo.clear()
         self._maps, self._disk, self._links = None, {}, None
+        # Read every map now, so animations still saved in maps move into their tilesets' files
+        # before anything is shown (a new map then plays them too).
+        self._notes = []
+        try:
+            for _, path in self.maps():
+                self._read(path)
+        finally:
+            self.notes, self._notes = self._notes, None
         self.sync_world()
         self.mapsChanged.emit()
         self.worldChanged.emit()
@@ -294,8 +315,27 @@ class Workspace(QObject):
                 value: MapDocument | str = load_map(path)
             except (OSError, MapFormatError) as e:
                 value = str(e)
+            if isinstance(value, MapDocument):
+                note = self.session.attach_tiles(value, path)   # may save the map without its animations
+                if note:
+                    self._note(note)
+                try:
+                    mtime = os.stat(path).st_mtime
+                except OSError:
+                    pass
             cached = self._disk[path] = (mtime, value)
         return cached[1]
+
+    def take_notes(self) -> str:
+        """What opening the project moved into tilesets' files (for the status bar), once."""
+        notes, self.notes = self.notes, []
+        return ' '.join(notes)
+
+    def _note(self, text: str) -> None:
+        if self._notes is not None:
+            self._notes.append(text)
+        else:
+            self.session.message.emit(text)
 
     def saved_doc(self, path: Path) -> MapDocument | None:
         """The map as it is on disk, ignoring unsaved edits in its tab."""
@@ -455,6 +495,24 @@ class Workspace(QObject):
                 self.project.save(sizes)
             except OSError as e:
                 self.session.message.emit(f'Could not write {self.project.path.name}: {e}')
+
+    def neighbours(self, tab, margin: tuple[int, int]) -> list[Neighbour]:
+        """The maps within `margin` (x, y pixels) of this tab's map in the world, with their documents
+        (a tab's, with its unsaved edits, or the file's). Nothing for a map outside the project."""
+        if self.project is None or tab is None or tab.path is None or not self.contains(tab.path):
+            return []
+        name = self.name_of(tab.path)
+        paths = dict(self.maps())
+        placements = self.placements()
+        me = next((p for p in placements if p.name == name), None)
+        if me is None:
+            return []
+        out = []
+        for p in neighbours(placements, name, margin):
+            doc = self.doc(paths[p.name]) if p.name in paths else None
+            if doc is not None:
+                out.append(Neighbour(p.name, paths[p.name], doc, p.x - me.x, p.y - me.y))
+        return out
 
     def cell(self) -> tuple[int, int]:
         """The grid's cell size in pixels (decided from the maps when the project has none yet)."""

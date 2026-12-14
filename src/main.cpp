@@ -6,12 +6,12 @@
 #include <algorithm>
 #include <memory>
 #include "KeyboardMovement.hpp"
-#include "TileMap.hpp"
+#include "Scene.hpp"
 
 namespace
 {
     const sf::Time TimePerUpdate = sf::seconds(1.f / 60.f);
-    const sf::Vector2f WindowSize{800.f, 600.f};
+    const sf::Vector2f WindowSize = ScreenSize * 3.f;   // 960 x 720: every pixel of the art 3 x 3
 }
 
 int main()
@@ -22,18 +22,15 @@ int main()
     sf::Clock clock;
     sf::Time accumulator = sf::Time::Zero;
 
-    // Setup the Map
-    TileMap map;
-    if(!map.load("house1"))
+    // Setup the player
+    Hero* link = new Hero(42, 32, std::make_unique<KeyboardMovementSource>());
+
+    // Setup the world: the maps in assets/, placed as world.json says. The hero starts on house1.
+    Scene scene("assets", *link);
+    if (!scene.start("house1", {42.f, 32.f}))
     {
         return 1;
     }
-    
-
-
-
-    // Setup the player
-    Hero* link = new Hero(42, 32, std::make_unique<KeyboardMovementSource>());
 
     while (window.isOpen())
     {
@@ -50,16 +47,13 @@ int main()
 
         while (accumulator >= TimePerUpdate)
         {
-            link->moveCharacter(map);
-            map.update(TimePerUpdate);
+            scene.update(TimePerUpdate);
 
             accumulator -= TimePerUpdate;
         }
 
         window.clear();
-        window.draw(map);
-        window.draw(*link);
-        link->drawCollisionBounds(window);
+        scene.draw(window);
 
         window.display();
     }

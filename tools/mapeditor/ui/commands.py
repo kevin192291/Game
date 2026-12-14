@@ -251,26 +251,42 @@ class SetLayerAttributeCommand(_Command):
         self.session.notify_layers()
 
 
-class SetAnimationCommand(_Command):
-    """Replace the animation of one tile. frames=[] removes it."""
+class TilePropertiesCommand(_Command):
+    """Change tiles' collision flags and/or animations. They belong to the tileset (its .tiles.json,
+    see model/tiles.py), so every map that uses it changes, and the file is written straight away,
+    on undo and redo too. The map's own file doesn't change: push it with session.push_tiles().
 
-    def __init__(self, session, tile: int, frames: list[Frame], text: str) -> None:
+    flags: {tile: new flags (0 = none)}. animations: {tile: new frames ([] = not animated)}."""
+
+    keeps_map_clean = True   # undoing or redoing it doesn't make the map's file out of date (see MapTab)
+
+    def __init__(self, session, props, text: str, flags: dict[int, int] | None = None,
+                 animations: dict[int, list[Frame]] | None = None) -> None:
         super().__init__(session, text)
-        self.tile, self.frames = tile, list(frames)
-        self.old = list(session.doc.animations.get(tile, []))
+        self.props = props
+        self.flags = {tile: (props.flags.get(tile, 0), value) for tile, value in (flags or {}).items()}
+        self.animations = {tile: (list(props.animations.get(tile, [])), list(frames))
+                           for tile, frames in (animations or {}).items()}
 
-    def _set(self, frames: list[Frame]) -> None:
-        if frames:
-            self.session.doc.animations[self.tile] = list(frames)
-        else:
-            self.session.doc.animations.pop(self.tile, None)
-        self.session.notify_animations()
+    def _set(self, which: int) -> None:
+        props = self.props
+        for tile, values in self.flags.items():
+            if values[which]:
+                props.flags[tile] = values[which]
+            else:
+                props.flags.pop(tile, None)
+        for tile, values in self.animations.items():
+            if values[which]:
+                props.animations[tile] = list(values[which])
+            else:
+                props.animations.pop(tile, None)
+        self.session.save_tiles(props)
 
     def apply(self) -> None:
-        self._set(self.frames)
+        self._set(1)
 
     def revert(self) -> None:
-        self._set(self.old)
+        self._set(0)
 
 
 @dataclass

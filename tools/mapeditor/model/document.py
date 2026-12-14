@@ -1,14 +1,17 @@
 """The map being edited, independent of any GUI.
 
-Every map has three fixed layers, plus any number of custom tile layers:
+Every map has four fixed layers, plus any number of custom tile layers:
 
 * **Base**: ground tiles. Always drawn first.
+* **Detail**: tiles drawn over the ground (flowers, rocks, signs, fences), always directly above
+  Base. Their transparent pixels show the Base tile underneath. The game draws it too.
 * **Objects**: free-positioned objects (tile sprites, rectangle zones, points). They don't
   snap to the grid. Doors, spawn points and triggers live here.
 * **Collision**: per-cell flag bits from TileFlags.hpp. The game doesn't draw it, and it is
-  always listed last (the editor shows it as an overlay).
+  always listed last (the editor shows it as an overlay). Tiles carry flags too (tiles.py): a
+  cell's collision is what's painted here plus the flags of its Base and Detail tiles (flags_at).
 
-Custom tile layers stick to the grid and can go anywhere between Base and Collision,
+Custom tile layers stick to the grid and can go anywhere between Detail and Collision,
 including above Objects (for example tree tops the player walks behind).
 `layers` is in draw order, bottom to top.
 """
@@ -28,12 +31,15 @@ MAX_FRAME_MS = 60_000
 
 class LayerKind(str, Enum):
     BASE = 'base'
+    DETAIL = 'detail'
     TILES = 'tiles'
     OBJECTS = 'objects'
     COLLISION = 'collision'
 
 
-FIXED_KINDS = (LayerKind.BASE, LayerKind.OBJECTS, LayerKind.COLLISION)
+FIXED_KINDS = (LayerKind.BASE, LayerKind.DETAIL, LayerKind.OBJECTS, LayerKind.COLLISION)
+# Tile layers whose tiles' collision counts (and that the game reads): the ground and what's on it.
+COLLIDING_KINDS = (LayerKind.BASE, LayerKind.DETAIL)
 
 
 class Frame(NamedTuple):
@@ -76,7 +82,7 @@ class GridLayer:
 
     @property
     def is_tiles(self) -> bool:
-        return self.kind in (LayerKind.BASE, LayerKind.TILES)
+        return self.kind in (LayerKind.BASE, LayerKind.DETAIL, LayerKind.TILES)
 
     @property
     def removable(self) -> bool:
@@ -152,6 +158,9 @@ class MapDocument:
     next_object_id: int = 1
     # Format version of the file this map was read from (not saved; files are always written as the latest).
     format_version: int = 2
+    # The collision flags and animations of the tileset's tiles (a tiles.TileProperties shared with every
+    # map using that tileset). Attached by the editor after loading; not saved in the map.
+    tile_properties: object = None
 
     @classmethod
     def new(cls, width: int = 20, height: int = 15, tile_width: int = 16, tile_height: int = 16,
@@ -160,6 +169,7 @@ class MapDocument:
         cells = width * height
         doc.layers = [
             GridLayer('Base', LayerKind.BASE, [EMPTY_TILE] * cells),
+            GridLayer('Detail', LayerKind.DETAIL, [EMPTY_TILE] * cells),
             ObjectLayer(),
             GridLayer('Collision', LayerKind.COLLISION, [0] * cells),
         ]
@@ -175,6 +185,10 @@ class MapDocument:
     @property
     def base(self) -> GridLayer:
         return self.layer_of(LayerKind.BASE)
+
+    @property
+    def detail(self) -> GridLayer:
+        return self.layer_of(LayerKind.DETAIL)
 
     @property
     def objects(self) -> ObjectLayer:
@@ -198,16 +212,53 @@ class MapDocument:
     def index(self, x: int, y: int) -> int:
         return y * self.width + x
 
+    # --- what tiles bring (from tile_properties) --------------------------------------------
+    def tile_flags(self, tile: int) -> int:
+        """The collision flags a tile has wherever it's used."""
+        props = self.tile_properties
+        return props.flags_of(tile) if props is not None and tile >= 0 else 0
+
+    def colliding_tiles(self, i: int) -> list[int]:
+        """The tiles in cell `i` whose collision counts: its Base and Detail tiles (empty ones left out)."""
+        return [t for t in (self.base.data[i], self.detail.data[i]) if t >= 0]
+
+    def tile_flags_at(self, i: int) -> int:
+        """The flags cell `i` gets from its tiles (Base and Detail), without what's painted."""
+        tile_flags = self.tile_flags
+        return tile_flags(self.base.data[i]) | tile_flags(self.detail.data[i])
+
+    def flags_at(self, x: int, y: int) -> int:
+        """Collision of cell (x, y): its Base and Detail tiles' flags plus the flags painted on the Collision layer."""
+        i = self.index(x, y)
+        return self.collision.data[i] | self.tile_flags_at(i)
+
+    def cell_flags(self) -> list[int]:
+        """flags_at() for every cell, row by row."""
+        tile_flags = self.tile_flags
+        return [painted | tile_flags(base) | tile_flags(detail)
+                for base, detail, painted in zip(self.base.data, self.detail.data, self.collision.data)]
+
+    @property
+    def tile_animations(self) -> dict[int, list[Frame]]:
+        """The animations in effect: the tileset's, plus any still saved in this map (the tileset's win)."""
+        props = self.tile_properties
+        if props is None or not props.usable:
+            return self.animations
+        if not self.animations:
+            return props.animations
+        return {**self.animations, **props.animations}
+
     # --- layer order rules ----------------------------------------------------------------
     def can_move(self, layer: Layer, new_index: int) -> bool:
-        """Base stays at the bottom and Collision at the top. Everything else moves between them."""
+        """Base stays at the bottom with Detail right above it, and Collision at the top.
+        Everything else moves between Detail and Collision."""
         last = len(self.layers) - 1
-        return 0 < self.layers.index(layer) < last and 0 < new_index < last
+        return 1 < self.layers.index(layer) < last and 1 < new_index < last
 
     def insert_index_above(self, layer: Layer | None) -> int:
-        """Where a new layer goes so it ends up just above `layer`, but still below Collision."""
+        """Where a new layer goes so it ends up just above `layer`, but above Detail and below Collision."""
         index = self.layers.index(layer) + 1 if layer in self.layers else len(self.layers) - 1
-        return max(1, min(index, len(self.layers) - 1))
+        return max(2, min(index, len(self.layers) - 1))
 
     def unique_layer_name(self, stem: str = 'Layer') -> str:
         names = {layer.name for layer in self.layers}
@@ -217,11 +268,13 @@ class MapDocument:
         return f'{stem} {n}'
 
     def normalize_order(self) -> None:
-        """Move Base to the bottom and Collision to the top. Other layers keep their order."""
+        """Move Base to the bottom, Detail just above it and Collision to the top. Other layers keep their order."""
+        ends = (LayerKind.BASE, LayerKind.DETAIL, LayerKind.COLLISION)
         base = [l for l in self.layers if l.kind is LayerKind.BASE]
+        detail = [l for l in self.layers if l.kind is LayerKind.DETAIL]
         coll = [l for l in self.layers if l.kind is LayerKind.COLLISION]
-        rest = [l for l in self.layers if l.kind not in (LayerKind.BASE, LayerKind.COLLISION)]
-        self.layers = base + rest + coll
+        rest = [l for l in self.layers if l.kind not in ends]
+        self.layers = base + detail + rest + coll
 
     # --- objects ----------------------------------------------------------------------------
     def take_object_id(self) -> int:
@@ -245,8 +298,9 @@ class MapDocument:
             count = sum(1 for l in self.layers if l.kind is kind)
             if count != 1:
                 raise ValueError(f'a map needs exactly one {kind.value} layer (found {count})')
-        if self.layers[0].kind is not LayerKind.BASE or self.layers[-1].kind is not LayerKind.COLLISION:
-            raise ValueError('Base must be the bottom layer and Collision the top layer')
+        if (self.layers[0].kind is not LayerKind.BASE or self.layers[1].kind is not LayerKind.DETAIL
+                or self.layers[-1].kind is not LayerKind.COLLISION):
+            raise ValueError('Base must be the bottom layer, Detail right above it, and Collision the top layer')
         for layer in self.layers:
             if layer.is_grid and len(layer.data) != self.cell_count:
                 raise ValueError(f"layer '{layer.name}' has {len(layer.data)} cells, expected {self.cell_count}")

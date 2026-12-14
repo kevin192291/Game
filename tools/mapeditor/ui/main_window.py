@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt5.QtCore import QSettings, QSize, Qt, QTimer
+from PyQt5.QtCore import QPointF, QSettings, QSize, Qt, QTimer
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (QAction, QActionGroup, QComboBox, QDialog, QDockWidget, QFileDialog, QLabel, QMainWindow,
                              QMenu, QMessageBox, QStackedWidget, QTabBar, QUndoView, QVBoxLayout, QWidget)
@@ -18,6 +18,7 @@ from .. import __version__
 from ..model import LayerKind, MapDocument, MapFormatError, MapObject, load_map, save_map
 from ..model.doors import (DOOR_TYPE, DoorLink, Issue, back_zone_issues, check_doors, describe, fit_zone, is_door,
                            link_of, pair_links, unique_door_name, with_link, zone_size)
+from ..model.clip import copy_cells, missing_layers, tileset_note
 from ..model.flags import describe as describe_flags
 from ..model.project import WorldFormatError
 from .animation_dialog import AnimationDialog
@@ -33,14 +34,15 @@ from .project_panel import ProjectPanel
 from .properties_panel import PropertiesPanel
 from .session import EditorSession, MapTab
 from .tileset_panel import TilesetPanel
-from .tools import ALL_TOOLS, GRID_KINDS
+from .tools import ALL_TOOLS, GRID_KINDS, PasteTool
 from .workspace import Workspace
 from .world_view import WorldView
 
 APP_NAME = 'ClassClass Map Editor'
 MAP_FILTER = 'Maps (*.json);;All files (*)'
 MAX_RECENT = 8
-VIEW_OPTIONS = ('show_grid', 'show_markers', 'play_animations', 'highlight_active', 'snap_objects', 'show_links')
+VIEW_OPTIONS = ('show_grid', 'show_markers', 'play_animations', 'highlight_active', 'snap_objects', 'show_links',
+                'show_neighbours', 'show_tile_flags')
 
 
 class MainWindow(QMainWindow):
@@ -72,6 +74,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.setWindowIcon(icon('map'))
         self.tools = {cls.key: cls(self.session, self.canvas) for cls in ALL_TOOLS}
+        self.paste_tool = PasteTool(self.session, self.canvas)   # Edit > Paste; not on the toolbar
+        self.paste_tool.on_done = self.end_paste
         self.current_tool = 'brush'
         self.animation_dialog: AnimationDialog | None = None
         self.in_world = False
@@ -115,7 +119,7 @@ class MainWindow(QMainWindow):
         self.properties_dock.raise_()
         self.resizeDocks([self.tileset_dock, self.layers_dock], [330, 300], Qt.Horizontal)
         self.resizeDocks([self.project_dock, self.tileset_dock, self.collision_dock], [170, 420, 260], Qt.Vertical)
-        self.resizeDocks([self.layers_dock, self.properties_dock], [260, 440], Qt.Vertical)
+        self.resizeDocks([self.layers_dock, self.properties_dock], [300, 400], Qt.Vertical)
         self.map_docks = (self.tileset_dock, self.collision_dock, self.layers_dock, self.properties_dock)
 
     def _action(self, text: str, slot=None, shortcut=None, icon_name: str | None = None, tip: str | None = None,
@@ -171,6 +175,13 @@ class MainWindow(QMainWindow):
         self.act_redo.setShortcuts([QKeySequence(QKeySequence.Redo), QKeySequence('Ctrl+Y')])
         self.act_redo.setIcon(icon('redo'))
         self.act_delete = a('&Delete Object', self.delete_selected, [QKeySequence.Delete, 'Backspace'])
+        self.act_select_all = a('Select &All Cells', self.select_all_cells, QKeySequence.SelectAll, None,
+                                'Select every cell of the map, to copy it')
+        self.act_copy = a('&Copy Cells', self.copy_selected_cells, QKeySequence.Copy, None,
+                          'Copy the selected cells of every visible tile layer and the Collision layer '
+                          '(select cells with the Select tool on a tile layer)')
+        self.act_paste = a('&Paste Cells', self.paste_cells, QKeySequence.Paste, None,
+                           'Put the copied cells down on this map, or on another one: click where they go')
 
         self.act_grid = a('Show &Grid', lambda on: s.set_view_option('show_grid', on), 'G', 'grid', checkable=True,
                           checked=s.show_grid)
@@ -185,6 +196,9 @@ class MainWindow(QMainWindow):
         self.act_links = a('Door &Links', lambda on: s.set_view_option('show_links', on), 'L', 'link',
                            'Show where doors lead, and where doors from other maps bring the player in',
                            checkable=True, checked=s.show_links)
+        self.act_neighbours = a('&Neighbouring Maps', lambda on: s.set_view_option('show_neighbours', on), 'N',
+                                'neighbours', 'Show the edges of the maps next to this one in the world, greyed out '
+                                '(double-click one to open it)', checkable=True, checked=s.show_neighbours)
         self.act_snap = a('&Snap Objects to Grid', lambda on: s.set_view_option('snap_objects', on), None, 'snap',
                           'Snap new and moved objects to the tile grid (Shift while dragging inverts)',
                           checkable=True, checked=s.snap_objects)
@@ -207,7 +221,8 @@ class MainWindow(QMainWindow):
         self.act_lower_layer = a('Move Layer Do&wn', lambda: lp.move_layer(-1), 'Ctrl+Shift+Down', 'down')
         self.act_goto = {
             kind: a(f'Select {kind.value.title()} Layer', lambda _=False, k=kind: s.set_active_layer(s.doc.layer_of(k)), key)
-            for kind, key in ((LayerKind.BASE, 'Ctrl+1'), (LayerKind.OBJECTS, 'Ctrl+2'), (LayerKind.COLLISION, 'Ctrl+3'))
+            for kind, key in ((LayerKind.BASE, 'Ctrl+1'), (LayerKind.DETAIL, 'Ctrl+4'), (LayerKind.OBJECTS, 'Ctrl+2'),
+                              (LayerKind.COLLISION, 'Ctrl+3'))
         }
 
         self.tool_group = QActionGroup(self)
@@ -245,12 +260,15 @@ class MainWindow(QMainWindow):
         m = bar.addMenu('&Edit')
         m.addActions([self.act_undo, self.act_redo])
         m.addSeparator()
+        m.addActions([self.act_select_all, self.act_copy, self.act_paste])
+        m.addSeparator()
         m.addAction(self.act_delete)
 
         m = bar.addMenu('&View')
         m.addActions([self.act_world, self.act_next_tab, self.act_prev_tab])
         m.addSeparator()
-        m.addActions([self.act_grid, self.act_markers, self.act_play, self.act_highlight, self.act_links])
+        m.addActions([self.act_grid, self.act_markers, self.act_play, self.act_highlight, self.act_links,
+                      self.act_neighbours])
         m.addSeparator()
         m.addActions([self.act_zoom_in, self.act_zoom_out, self.act_fit])
         m.addSeparator()
@@ -304,7 +322,8 @@ class MainWindow(QMainWindow):
         view = self.addToolBar('View')
         view.setObjectName('view_toolbar')
         view.setIconSize(QSize(22, 22))
-        view.addActions([self.act_grid, self.act_markers, self.act_play, self.act_highlight, self.act_links, self.act_snap])
+        view.addActions([self.act_grid, self.act_markers, self.act_play, self.act_highlight, self.act_links,
+                         self.act_neighbours, self.act_snap])
         view.addSeparator()
         view.addActions([self.act_zoom_out])
         self.zoom_box = QComboBox()
@@ -327,12 +346,17 @@ class MainWindow(QMainWindow):
         s.activeLayerChanged.connect(self._on_active_layer_changed)
         s.layersChanged.connect(self._update_layer_actions)
         s.selectionChanged.connect(self._update_delete_action)
+        s.cellSelectionChanged.connect(self._update_clip_actions)
+        s.clipboardChanged.connect(self._update_clip_actions)
         s.pathChanged.connect(self._update_title)
         s.tabsChanged.connect(self._sync_tabs)
         s.tabsChanged.connect(self._update_title)
         s.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
         s.goToDoorRequested.connect(self.go_to_door)
         self.workspace.worldChanged.connect(self._update_title)
+        self.workspace.worldChanged.connect(self.canvas.refresh_neighbours)   # maps moved, saved or added
+        s.tabEdited.connect(lambda tab: tab is not s.tab and self.canvas.refresh_neighbours())
+        self.canvas.neighbourActivated.connect(lambda path, cell: self.go_to_door(path, None, cell))
         self.workspace.linksChanged.connect(self.canvas.update)
         self.canvas.hoverChanged.connect(self._show_hover)
         self.canvas.zoomChanged.connect(self._sync_zoom_box)
@@ -380,8 +404,10 @@ class MainWindow(QMainWindow):
 
     def _remember_view(self) -> None:
         if not self.in_world:
+            # Scrolled from the map's corner: the neighbours' margin may be different when the tab comes back.
             h, v = self.view.horizontalScrollBar().value(), self.view.verticalScrollBar().value()
-            self.session.tab.view_state = (self.canvas.zoom, h, v)
+            o = self.canvas.origin
+            self.session.tab.view_state = (self.canvas.zoom, h - o.x(), v - o.y())
 
     def show_tab(self, tab: MapTab) -> None:
         """Put a map tab on screen."""
@@ -404,8 +430,8 @@ class MainWindow(QMainWindow):
             self.view.fit()
         else:
             self.view.set_zoom(state[0])
-            QTimer.singleShot(0, lambda: (self.view.horizontalScrollBar().setValue(state[1]),
-                                          self.view.verticalScrollBar().setValue(state[2])))
+            QTimer.singleShot(0, lambda: (self.view.horizontalScrollBar().setValue(state[1] + self.canvas.origin.x()),
+                                          self.view.verticalScrollBar().setValue(state[2] + self.canvas.origin.y())))
         self._sync_tabs()
         self._update_title()
         self.canvas.setFocus()
@@ -441,6 +467,7 @@ class MainWindow(QMainWindow):
         self.zoom_box.setEnabled(on)
         if on:
             self._on_active_layer_changed()
+        self._update_clip_actions()
 
     def cycle_tab(self, step: int) -> None:
         count = self.tab_bar.count()
@@ -504,8 +531,9 @@ class MainWindow(QMainWindow):
             act.setEnabled(self.tools[key].applies_to(layer) or self.tools[key].switches_to is not None)
         if not self.tools[self.current_tool].applies_to(layer):
             self.current_tool = 'select' if layer.kind is LayerKind.OBJECTS else 'brush'
-        self.select_tool(self.current_tool)
-        kind_names = {LayerKind.BASE: 'ground tiles', LayerKind.TILES: 'tile layer',
+        if self.canvas.tool is not self.paste_tool:   # pasting goes on across layers and tabs, until Esc
+            self.select_tool(self.current_tool)
+        kind_names = {LayerKind.BASE: 'ground tiles', LayerKind.DETAIL: 'tiles over the ground', LayerKind.TILES: 'tile layer',
                       LayerKind.OBJECTS: 'free objects', LayerKind.COLLISION: 'collision flags'}
         self.layer_label.setText(f'Layer: <b>{layer.name}</b> ({kind_names[layer.kind]})')
         self._update_layer_actions()
@@ -520,6 +548,56 @@ class MainWindow(QMainWindow):
         self.act_dup_layer.setEnabled(layer.removable)
         self.act_raise_layer.setEnabled(doc.can_move(layer, index + 1))
         self.act_lower_layer.setEnabled(doc.can_move(layer, index - 1))
+
+    # --- copying cells between maps --------------------------------------------------------
+    def _update_clip_actions(self) -> None:
+        on_map = not self.in_world
+        self.act_select_all.setEnabled(on_map)
+        self.act_copy.setEnabled(on_map and self.session.cell_selection is not None)
+        self.act_paste.setEnabled(on_map and self.session.clipboard is not None)
+
+    def select_all_cells(self) -> None:
+        if self.in_world:
+            return
+        doc = self.session.doc
+        self.session.set_cell_selection((0, 0, doc.width - 1, doc.height - 1))
+        self.statusBar().showMessage(f'Selected all {doc.width} x {doc.height} cells. Ctrl+C copies them from every '
+                                     'visible layer.', 8000)
+
+    def copy_selected_cells(self) -> None:
+        s = self.session
+        if self.in_world or s.cell_selection is None:
+            return
+        clip = copy_cells(s.doc, s.cell_selection, s.tab.path.stem if s.tab.path is not None else 'an untitled map')
+        if clip is None:
+            self.statusBar().showMessage('Nothing to copy: every tile layer and the Collision layer are hidden.', 8000)
+            return
+        s.set_clipboard(clip)
+        names = clip.layer_names
+        layers = names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1]
+        self.statusBar().showMessage(f'Copied {clip.width} x {clip.height} cells from {layers}. Ctrl+V pastes them, '
+                                     'on this map or another one.', 10000)
+
+    def paste_cells(self) -> None:
+        """Paste mode: the copied cells follow the cursor, and each click puts them down. Esc ends it."""
+        s = self.session
+        clip = s.clipboard
+        if self.in_world or clip is None:
+            return
+        self.canvas.set_tool(self.paste_tool)
+        parts = [f'Paste: click to put down the {clip.width} x {clip.height} cells copied from {clip.source} '
+                 '(top-left corner at the cursor). Esc to stop.']
+        missing = missing_layers(s.doc, clip)
+        if missing:
+            parts.append(f'This map has no layer called {", ".join(missing)}: those cells won\'t be pasted.')
+        note = tileset_note(s.doc, clip)
+        if note:
+            parts.append(note)
+        self.statusBar().showMessage(' '.join(parts), 20000)
+
+    def end_paste(self) -> None:
+        self.select_tool(self.current_tool)
+        self.statusBar().showMessage('Stopped pasting.', 4000)
 
     def _update_delete_action(self) -> None:
         self.act_delete.setEnabled(self.session.selected is not None and not self.in_world)
@@ -666,6 +744,7 @@ class MainWindow(QMainWindow):
             centre = self.canvas.cell_rect(*cell).center()
         else:
             return
+        centre = QPointF(centre) + QPointF(self.canvas.origin)   # cell_rect() and object_rect() are from the map's corner
         QTimer.singleShot(0, lambda: self.view.ensureVisible(int(centre.x()), int(centre.y()), 150, 150))
 
     def door_rows(self, tab: MapTab | None = None) -> list[CheckRow]:
@@ -763,23 +842,42 @@ class MainWindow(QMainWindow):
         if zoom in ZOOM_LEVELS:
             self.zoom_box.setCurrentIndex(ZOOM_LEVELS.index(zoom))
 
+    def _neighbour_hint(self, e) -> str:
+        """Status bar text over a greyed-out neighbouring map: what a click there would pick."""
+        pick = self.canvas.picker.neighbour_pick(e)
+        if pick is None:
+            return ''
+        if pick.tile is None:
+            return pick.note
+        click = 'click' if self.canvas.picks_from_neighbour(e) else 'right-click'
+        return f'Tile {pick.tile} on {pick.source.name}  ·  {click} to pick it'
+
     def _show_hover(self, e) -> None:
         s = self.session
         doc, layer = s.doc, s.active_layer
         if e is None or not doc.in_bounds(e.cx, e.cy):
-            self.cell_label.setText('')
-            self.value_label.setText('')
+            found = self.canvas.neighbour_at(e.px, e.py) if e is not None else None
+            self.cell_label.setText(f'{found[0].name}: cell {found[1][0]}, {found[1][1]} (double-click to open)'
+                                    if found else '')
+            self.value_label.setText(self._neighbour_hint(e) if found else '')
             return
         self.cell_label.setText(f'Cell {e.cx}, {e.cy}  ·  px {int(e.px)}, {int(e.py)}')
         if layer.kind in GRID_KINDS:
             value = layer.data[doc.index(e.cx, e.cy)]
             if layer.kind is LayerKind.COLLISION:
-                text = f'Flags: {describe_flags(value)}'
+                i = doc.index(e.cx, e.cy)
+                from_tile = doc.tile_flags_at(i)
+                text = f'Flags: {describe_flags(value | from_tile)}'
+                if from_tile:
+                    tiles = [str(t) for t in doc.colliding_tiles(i) if doc.tile_flags(t)]
+                    text += f'  ·  from tile{"s" if len(tiles) > 1 else ""} {" and ".join(tiles)}: {describe_flags(from_tile)}'
             elif value < 0:
                 text = 'Empty'
             else:
-                frames = doc.animations.get(value)
-                text = f'Tile {value}' + (f'  ▶ animated ({len(frames)} frames)' if frames else '')
+                frames = doc.tile_animations.get(value)
+                flags = doc.tile_flags(value)
+                text = (f'Tile {value}' + (f'  ·  {describe_flags(flags)}' if flags else '')
+                        + (f'  ▶ animated ({len(frames)} frames)' if frames else ''))
         else:
             obj = self.canvas.object_at(e.px, e.py)
             if obj is None:
@@ -840,7 +938,9 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, 'Open a maps folder as the project', start)
         if folder and self.open_project(Path(folder)):
             self.show_world()
-            self.statusBar().showMessage(f'Project: {self.workspace.name} ({len(self.workspace.maps())} maps)', 8000)
+            moved = self.workspace.take_notes()
+            self.statusBar().showMessage(f'Project: {self.workspace.name} ({len(self.workspace.maps())} maps).'
+                                         + (f' {moved}' if moved else ''), 20000 if moved else 8000)
 
     def restore_last_session(self, argv_path: Path | None = None) -> None:
         """Startup: the map given on the command line, or the last project with the tabs that were open."""
@@ -860,6 +960,9 @@ class MainWindow(QMainWindow):
                 self.show_world()
             else:
                 self.view.fit()
+            moved = self.workspace.take_notes()
+            if moved:
+                self.statusBar().showMessage(moved, 20000)
             return
         last = self.settings.value('last_file', '')
         if last and Path(last).is_file() and self.open_path(Path(last)):
@@ -868,6 +971,9 @@ class MainWindow(QMainWindow):
         if default.is_dir():
             self.open_project(default, close_others=False)
         self.view.fit()
+        moved = self.workspace.take_notes()
+        if moved:
+            self.statusBar().showMessage(moved, 20000)
 
     # --- files ----------------------------------------------------------------------------------
     def _start_dir(self) -> Path:
@@ -1049,7 +1155,9 @@ class MainWindow(QMainWindow):
             note = (' Converted from the old single-layer format; saving writes the layered format.'
                     if doc.format_version < 2 else '')
             outside = '' if self.workspace.contains(path) else ' It is outside the project folder.'
-            self.statusBar().showMessage(f'Opened {path.name}.{note}{outside}', 10000)
+            moved = ' '.join(filter(None, (tab.tiles_note, self.workspace.take_notes())))
+            self.statusBar().showMessage(f'Opened {path.name}.{note}{outside}' + (f' {moved}' if moved else ''),
+                                         20000 if moved else 10000)
         self._sync_tabs()
         return True
 
@@ -1178,13 +1286,16 @@ class MainWindow(QMainWindow):
             self.restoreState(state)
         for action, key in ((self.act_grid, 'show_grid'), (self.act_markers, 'show_markers'), (self.act_play, 'play_animations'),
                             (self.act_highlight, 'highlight_active'), (self.act_snap, 'snap_objects'),
-                            (self.act_links, 'show_links')):
+                            (self.act_links, 'show_links'), (self.act_neighbours, 'show_neighbours')):
             value = st.value(key)
             if value is not None:
                 action.setChecked(str(value).lower() == 'true')
         zoom = st.value('tileset_zoom')
         if zoom is not None:
             self.tileset_panel.zoom.setCurrentIndex(int(zoom))
+        value = st.value('show_tile_flags')
+        if value is not None:
+            self.tileset_panel.show_flags.setChecked(str(value).lower() == 'true')
 
     def closeEvent(self, ev) -> None:
         if not self.maybe_save_all():

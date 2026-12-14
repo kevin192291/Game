@@ -1,0 +1,10 @@
+{
+  "format": "classclass-tiles",
+  "version": 1,
+  "tile_width": 16,
+  "tile_height": 16,
+  "tiles": [],
+  "animations": [
+    {"tile": 49, "frames": [{"tile": 49, "duration": 200}, {"tile": 50, "duration": 200}, {"tile": 51, "duration": 200}, {"tile": 52, "duration": 200}]}
+  ]
+}

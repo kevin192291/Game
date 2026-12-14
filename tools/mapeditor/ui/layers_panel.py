@@ -13,10 +13,12 @@ from ..model import EMPTY_TILE, GridLayer, LayerKind
 from .commands import AddLayerCommand, MoveLayerCommand, RemoveLayerCommand, SetLayerAttributeCommand
 from .icons import icon
 
-KIND_ICON = {LayerKind.BASE: 'layer_base', LayerKind.TILES: 'layer_tiles',
+KIND_ICON = {LayerKind.BASE: 'layer_base', LayerKind.DETAIL: 'layer_detail', LayerKind.TILES: 'layer_tiles',
              LayerKind.OBJECTS: 'layer_objects', LayerKind.COLLISION: 'layer_collision'}
 KIND_HELP = {
     LayerKind.BASE: 'Base: ground tiles. Always the bottom layer.',
+    LayerKind.DETAIL: 'Detail: flowers, rocks, signs on the ground; see-through pixels show Base. Always just '
+                      'above Base. Its tiles\' collision counts.',
     LayerKind.TILES: 'Custom tile layer: sticks to the grid. Put it above Objects to draw over the player.',
     LayerKind.OBJECTS: 'Objects: free-positioned tiles, zones (doors, triggers) and points (spawns).',
     LayerKind.COLLISION: 'Collision: flags per cell (solid, water, ...). Not drawn by the game.',
@@ -104,6 +106,10 @@ class LayersPanel(QWidget):
             if not layer.visible:
                 item.setForeground(NAME, self.palette().mid())
             self.tree.addTopLevelItem(item)
+        # Room for the four fixed layers and one more without scrolling, whatever size the dock is.
+        row = self.tree.sizeHintForRow(0)
+        if row > 0:
+            self.tree.setMinimumHeight(5 * row + 2 * self.tree.frameWidth())
         self._rebuilding = False
         self._sync_current()
 

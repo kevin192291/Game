@@ -207,7 +207,7 @@ def near_zone(doc: MapDocument, obj_or_rect, cx: int, cy: int) -> bool:
 
 def _free(doc: MapDocument, cx: int, cy: int, blocked=(), ignore=()) -> bool:
     """On the map, not solid, and not inside a door (other than `ignore`d ones) or a `blocked` zone."""
-    if not doc.in_bounds(cx, cy) or doc.collision.data[doc.index(cx, cy)] & _SOLID:
+    if not doc.in_bounds(cx, cy) or doc.flags_at(cx, cy) & _SOLID:
         return False
     if any(cell_in_zone(doc, cx, cy, zone) for zone in blocked):
         return False
@@ -232,7 +232,7 @@ def in_front_of(doc: MapDocument, door, blocked=(), ignore=()) -> tuple[int, int
             continue
         if not doc.in_bounds(bx, by):
             score = 2
-        elif doc.collision.data[doc.index(bx, by)] & _SOLID:
+        elif doc.flags_at(bx, by) & _SOLID:
             score = 1
         else:
             score = 0
@@ -348,7 +348,7 @@ def back_zone_issues(target: MapDocument, back_zone, *, same_map: bool, zone=Non
                                          'door back, or pick another spot.'))
             break
     left, top, right, bottom = cells
-    if all(target.collision.data[target.index(x, y)] & _SOLID
+    if all(target.flags_at(x, y) & _SOLID
            for x in range(left, right + 1) for y in range(top, bottom + 1) if target.in_bounds(x, y)):
         issues.append(Issue('warning', 'The door back is on solid cells, so the player can\'t walk into it.'))
     return issues
@@ -370,7 +370,7 @@ def arrival_issues(target: MapDocument, x: int, y: int, *, same_map: bool = Fals
     issues = []
     if same_map and source_zone is not None and cell_in_zone(target, x, y, source_zone):
         issues.append(Issue('error', 'That cell is inside this door: the player would be sent straight back.'))
-    flags = target.collision.data[target.index(x, y)]
+    flags = target.flags_at(x, y)
     if flags & _SOLID:
         issues.append(Issue('warning', 'That cell is solid: the player would be stuck in it.'))
     if flags & _WATER:

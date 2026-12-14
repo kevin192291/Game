@@ -11,12 +11,17 @@ find_package(SFML 3 REQUIRED COMPONENTS Graphics Audio Network Window System)
 
 add_executable(classclass)
 target_sources(classclass PRIVATE
+    src/Camera.hpp
+    src/Door.hpp
+    src/ICollisionWorld.hpp
     src/IMovementSource.hpp
     src/KeyboardMovement.hpp
     src/MapData.hpp
     src/MapLoader.hpp
+    src/Scene.hpp
     src/TileFlags.hpp
     src/TileMap.hpp
+    src/World.hpp
     src/actor.hpp
     src/direction.hpp
     src/hero.hpp

@@ -222,7 +222,7 @@ class MapPreview(QWidget):
         if self.show_collision:
             for y in range(y0, y1 + 1):
                 for x in range(x0, x1 + 1):
-                    value = doc.collision.data[y * doc.width + x]
+                    value = doc.flags_at(x, y)
                     if value:
                         flag = primary_flag(value)
                         color = QColor(flag.color if flag else '#ffffff')

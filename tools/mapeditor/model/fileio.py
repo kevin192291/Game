@@ -8,6 +8,7 @@ Format version 2 (written by this editor):
       "width": 20, "height": 15, "tile_width": 16, "tile_height": 16,
       "layers": [                            # draw order, bottom to top
         {"name": "Base", "kind": "base", "visible": true, "locked": false, "tiles": [...]},
+        {"name": "Detail", "kind": "detail", ..., "tiles": [...]},     # always right above Base
         {"name": "Decor", "kind": "tiles", ..., "tiles": [...]},
         {"name": "Objects", "kind": "objects", ..., "objects": [
             {"id": 1, "name": "front_door", "type": "door", "x": 152, "y": 224,
@@ -26,8 +27,10 @@ Format version 2 (written by this editor):
 line so they are readable and diff well. Tile -1 means an empty cell.
 
 `cells` mirrors the Base tile and Collision flags of every cell in the version 1 layout.
-The game's current MapLoader reads it, so maps saved here keep working in the game until it
-reads `layers`. After that, set WRITE_LEGACY_CELLS to False.
+The game used to read it; its MapLoader reads `layers` now, so WRITE_LEGACY_CELLS can be
+set to False.
+
+Maps written before the Detail layer existed get an empty one when they're read.
 
 Version 1 files (the old Tk editor: `cells` only, no `layers`) are read and converted.
 """
@@ -101,7 +104,7 @@ def document_from_json(data: object, path: Path) -> MapDocument:
     except ValueError as e:
         raise MapFormatError(str(e)) from e
 
-    doc.animations = _animations_from_json(data.get('animations') or [])
+    doc.animations = animations_from_json(data.get('animations') or [])
     doc.tile_names = _tile_names_from_json(data.get('tile_names') or [])
     ids = [o.id for o in doc.objects.objects]
     stored_next = data.get('next_object_id', 1)
@@ -218,21 +221,24 @@ def _layers_from_legacy_cells(cells: object, count: int) -> list:
             raise MapFormatError(f'invalid cell {cell!r}; expected [tile id, flags]')
         tiles.append(cell[0])
         flags.append(cell[1])
-    return [GridLayer('Base', LayerKind.BASE, tiles), ObjectLayer(),
-            GridLayer('Collision', LayerKind.COLLISION, flags)]
+    return [GridLayer('Base', LayerKind.BASE, tiles), GridLayer('Detail', LayerKind.DETAIL, [EMPTY_TILE] * count),
+            ObjectLayer(), GridLayer('Collision', LayerKind.COLLISION, flags)]
 
 
 def _add_missing_fixed_layers(doc: MapDocument) -> None:
     present = {layer.kind for layer in doc.layers}
     if LayerKind.BASE not in present:
         doc.layers.insert(0, GridLayer('Base', LayerKind.BASE, [EMPTY_TILE] * doc.cell_count))
+    if LayerKind.DETAIL not in present:   # normalize_order() puts it right above Base
+        doc.layers.insert(1, GridLayer('Detail', LayerKind.DETAIL, [EMPTY_TILE] * doc.cell_count))
     if LayerKind.OBJECTS not in present:
         doc.layers.insert(len(doc.layers) - (LayerKind.COLLISION in present), ObjectLayer())
     if LayerKind.COLLISION not in present:
         doc.layers.append(GridLayer('Collision', LayerKind.COLLISION, [0] * doc.cell_count))
 
 
-def _animations_from_json(entries: object) -> dict[int, list[Frame]]:
+def animations_from_json(entries: object) -> dict[int, list[Frame]]:
+    """The "animations" list of a map or tile properties file. Raises MapFormatError."""
     if not isinstance(entries, list):
         raise MapFormatError('animations must be a list')
     out = {}
@@ -299,8 +305,7 @@ def map_to_json_text(doc: MapDocument, map_dir: Path) -> str:
         'tile_width': doc.tile_width,
         'tile_height': doc.tile_height,
         'layers': layers,
-        'animations': [{'tile': tile, 'frames': [{'tile': f.tile, 'duration': f.duration} for f in frames]}
-                       for tile, frames in sorted(doc.animations.items())],
+        'animations': animations_to_json(doc.animations),
         'next_object_id': doc.next_object_id,
         'tile_names': [[tile, flags, name] for (tile, flags), name in sorted(doc.tile_names.items())],
     }
@@ -320,6 +325,11 @@ def map_to_json_text(doc: MapDocument, map_dir: Path) -> str:
         return f'{indent}{prefix}[\n{body}\n{indent}]'
 
     return re.sub(r'^( *)(.*?)"@@GRID(\d+)@@"', expand, text, flags=re.M) + '\n'
+
+
+def animations_to_json(animations: dict[int, list[Frame]]) -> list[dict]:
+    return [{'tile': tile, 'frames': [{'tile': f.tile, 'duration': f.duration} for f in frames]}
+            for tile, frames in sorted(animations.items())]
 
 
 def _aligned(values: list[int]):
@@ -346,4 +356,5 @@ def _object_to_json(obj: MapObject) -> dict:
 
 
 __all__ = ['FORMAT_VERSION', 'WRITE_LEGACY_CELLS', 'MapFormatError', 'load_map', 'save_map',
-           'document_from_json', 'map_to_json_text', 'resolve_tileset', 'FIXED_KINDS']
+           'document_from_json', 'map_to_json_text', 'resolve_tileset', 'FIXED_KINDS',
+           'animations_from_json', 'animations_to_json']

@@ -45,9 +45,11 @@ class EditorTests(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp()).resolve()
         shutil.copy(ASSETS / 'tileset.gif', self.dir / 'tileset.gif')
         # The project's house1 map, without whatever objects (doors) it has today, using the copied tileset.
-        from mapeditor.model import load_map, save_map
+        from mapeditor.model import Frame, load_map, save_map
         doc = load_map(ASSETS / 'house1.json')
         doc.objects.objects.clear()
+        # house1 as it was before animations moved to the tileset (its file in assets/ may have none now).
+        doc.animations = {49: [Frame(49, 200), Frame(50, 200), Frame(51, 200), Frame(52, 200)]}
         doc.tileset = self.dir / 'tileset.gif'
         save_map(doc, self.dir / 'house1.json')
         self.win = MainWindow(PROJECT)
@@ -77,7 +79,9 @@ class EditorTests(unittest.TestCase):
             time.sleep(0.005)
 
     def at(self, cx, cy, fx=0.5, fy=0.5) -> QPoint:
-        return QPoint(int((cx + fx) * self.canvas.cw), int((cy + fy) * self.canvas.ch))
+        """A point on the canvas over cell (cx, cy) of the map on screen (negative or past its size: a neighbour)."""
+        o = self.canvas.origin
+        return QPoint(o.x() + int((cx + fx) * self.canvas.cw), o.y() + int((cy + fy) * self.canvas.ch))
 
     def drag(self, points, button=Qt.LeftButton, modifiers=Qt.NoModifier):
         QTest.mousePress(self.canvas, button, modifiers, points[0])
@@ -100,8 +104,14 @@ class EditorTests(unittest.TestCase):
     # --- tests ------------------------------------------------------------------------------------
     def test_legacy_map_opens_with_fixed_layers(self):
         doc = self.s.doc
-        self.assertEqual([l.name for l in doc.layers], ['Base', 'Objects', 'Collision'])
-        self.assertIn(49, doc.animations)
+        self.assertEqual([l.name for l in doc.layers], ['Base', 'Detail', 'Objects', 'Collision'])
+        # house1 kept its animation itself. Opening it moved it to the tileset, for every map that uses it.
+        self.assertIn(49, doc.tile_animations)
+        self.assertEqual(doc.animations, {})
+        tiles = json.loads((self.dir / 'tileset.gif.tiles.json').read_text())
+        self.assertEqual([a['tile'] for a in tiles['animations']], [49])
+        self.assertEqual(json.loads((self.dir / 'house1.json').read_text())['animations'], [])
+        self.assertIn('Moved 1 tile animation from house1 into tileset.gif.tiles.json', self.win.statusBar().currentMessage())
         self.assertTrue(self.s.tileset.ok)
         self.assertFalse(self.s.dirty)
 
@@ -180,24 +190,154 @@ class EditorTests(unittest.TestCase):
         doc, panel = self.s.doc, self.win.layers_panel
         self.s.set_active_layer(doc.objects)
         panel.add_layer()                                    # goes above Objects
-        self.assertEqual([l.name for l in doc.layers], ['Base', 'Objects', 'Layer 1', 'Collision'])
-        added = doc.layers[2]
+        self.assertEqual([l.name for l in doc.layers], ['Base', 'Detail', 'Objects', 'Layer 1', 'Collision'])
+        added = doc.layers[3]
         self.assertIs(self.s.active_layer, added)
         self.assertFalse(self.win.act_raise_layer.isEnabled())   # can't go over Collision
         panel.move_layer(-1)
-        self.assertEqual([l.name for l in doc.layers], ['Base', 'Layer 1', 'Objects', 'Collision'])
+        self.assertEqual([l.name for l in doc.layers], ['Base', 'Detail', 'Layer 1', 'Objects', 'Collision'])
+        self.assertFalse(self.win.act_lower_layer.isEnabled())   # can't go under Detail
         panel.tree.currentItem().setText(0, 'Roof')          # inline rename
         self.assertEqual(added.name, 'Roof')
         panel.duplicate_layer()
-        self.assertEqual(doc.layers[2].name, 'Roof copy 1')
+        self.assertEqual(doc.layers[3].name, 'Roof copy 1')
         panel.remove_layer()
-        self.assertEqual(len(doc.layers), 4)
-        self.s.set_active_layer(doc.base)
-        panel.remove_layer()                                 # fixed layers can't be removed
-        self.assertEqual(len(doc.layers), 4)
+        self.assertEqual(len(doc.layers), 5)
+        for fixed in (doc.base, doc.detail):
+            self.s.set_active_layer(fixed)
+            panel.remove_layer()                             # fixed layers can't be removed
+            self.assertEqual(len(doc.layers), 5)
         for _ in range(5):   # add, move, rename, duplicate, remove
             self.s.undo.undo()
-        self.assertEqual([l.name for l in doc.layers], ['Base', 'Objects', 'Collision'])
+        self.assertEqual([l.name for l in doc.layers], ['Base', 'Detail', 'Objects', 'Collision'])
+
+    def test_detail_layer_shows_the_base_through_its_tiles(self):
+        from mapeditor.model import LayerKind
+        doc, ts = self.s.doc, self.s.tileset
+        for option in ('show_grid', 'show_markers', 'play_animations', 'show_links'):
+            self.s.set_view_option(option, False)
+        images = [ts.pixmap(t).toImage() for t in range(ts.count)]
+        alphas = [[images[t].pixelColor(x, y).alpha() for y in range(ts.tile_height) for x in range(ts.tile_width)]
+                  for t in range(ts.count)]
+        # A tile with see-through and solid pixels (a flower, say) and a fully solid ground tile.
+        detail = next(t for t, a in enumerate(alphas) if 0 in a and 255 in a and t not in doc.tile_animations)
+        ground = next(t for t, a in enumerate(alphas) if min(a) == 255 and t not in doc.tile_animations)
+        i = next(i for i, f in enumerate(doc.collision.data) if not f)
+        cx, cy = i % doc.width, i // doc.width
+
+        self.win.act_goto[LayerKind.DETAIL].trigger()          # Ctrl+4
+        self.assertIs(self.s.active_layer, doc.detail)
+        self.assertEqual(self.win.act_goto[LayerKind.DETAIL].shortcut().toString(), 'Ctrl+4')
+        self.use(doc.base, 'brush')
+        self.s.select_tile(ground)
+        self.click(self.at(cx, cy))
+        self.use(doc.detail, 'brush')
+        self.s.select_tile(detail)
+        self.click(self.at(cx, cy))
+        self.assertEqual((doc.base.data[i], doc.detail.data[i]), (ground, detail))
+        move(self.canvas, QPoint(-50, -50), Qt.NoButton)          # no brush preview on the cell
+        self.canvas.hover = None
+
+        shot = self.canvas.grab().toImage()
+        zoom = self.canvas.cw // ts.tile_width
+        def pixel(image, x, y):
+            return image.pixelColor(x, y).rgb()
+        clear = next((x, y) for y in range(ts.tile_height) for x in range(ts.tile_width)
+                     if images[detail].pixelColor(x, y).alpha() == 0)
+        solid = next((x, y) for y in range(ts.tile_height) for x in range(ts.tile_width)
+                     if images[detail].pixelColor(x, y).alpha() == 255)
+        on_screen = lambda x, y: pixel(shot, cx * self.canvas.cw + x * zoom, cy * self.canvas.ch + y * zoom)
+        self.assertEqual(on_screen(*clear), pixel(images[ground], *clear))     # the ground shows through
+        self.assertEqual(on_screen(*solid), pixel(images[detail], *solid))     # the detail covers it
+
+        # A Detail tile's collision counts, like a Base tile's.
+        self.menu_action(self.win.tileset_panel.tile_menu(detail), 'Solid').trigger()
+        self.assertTrue(doc.flags_at(cx, cy) & 1)
+        self.assertEqual(doc.collision.data[i], 0)
+        self.s.set_active_layer(doc.collision)
+        self.win._show_hover(self.canvas._event(self.at(cx, cy), Qt.NoModifier))
+        self.assertEqual(self.win.value_label.text(), f'Flags: Solid  ·  from tile {detail}: Solid')
+
+        # Saved as its own layer, right above Base; the game reads it from there.
+        self.assertTrue(self.win.save())
+        data = json.loads((self.dir / 'house1.json').read_text())
+        self.assertEqual(data['layers'][1]['kind'], 'detail')
+        self.assertEqual(data['layers'][1]['tiles'][i], detail)
+        self.assertEqual(data['cells'][i], [ground, 0])
+
+    def test_copy_cells_to_another_map(self):
+        from mapeditor.model import MapDocument, save_map
+        from mapeditor.model import GridLayer, LayerKind
+        errors = self.catch_errors()
+        house = self.s.doc
+        house.detail.data[house.index(2, 3)] = 26
+        house.collision.data[house.index(3, 4)] = 2
+        roof = GridLayer('Roof', LayerKind.TILES, [-1] * house.cell_count)
+        house.layers.insert(house.layers.index(house.collision), roof)
+        self.s.layersChanged.emit()
+        source = {(x, y): (house.base.data[house.index(x, y)], house.detail.data[house.index(x, y)],
+                           house.collision.data[house.index(x, y)]) for x in range(2, 5) for y in range(3, 5)}
+        before = [list(layer.data) for layer in house.layers if layer.is_grid]
+
+        # The Select tool works on tile layers now: drag a rectangle of cells.
+        self.s.set_active_layer(house.base)
+        self.assertTrue(self.win.tool_actions['select'].isEnabled())
+        self.use(house.base, 'select')
+        self.assertFalse(self.win.act_copy.isEnabled())
+        self.drag([self.at(2, 3), self.at(3, 4), self.at(4, 4)])
+        self.assertEqual(self.s.cell_selection, (2, 3, 4, 4))
+        self.assertTrue(self.win.act_copy.isEnabled())
+        self.canvas.grab()                                   # the selection outline paints
+
+        self.win.act_copy.trigger()
+        clip = self.s.clipboard
+        self.assertEqual((clip.width, clip.height), (3, 2))
+        self.assertEqual(clip.layer_names, ['Base', 'Detail', 'Roof', 'Collision'])
+        QTest.keyClick(self.canvas, Qt.Key_Escape)           # Esc: no cells selected; the copy stays
+        self.assertIsNone(self.s.cell_selection)
+
+        # Another map, in its own tab, with no Roof layer.
+        other = MapDocument.new(8, 6, house.tile_width, house.tile_height, self.dir / 'tileset.gif')
+        save_map(other, self.dir / 'other.json')
+        self.assertTrue(self.win.open_path(self.dir / 'other.json'))
+        doc = self.s.doc
+        self.assertIsNot(doc, house)
+        self.assertTrue(self.win.act_paste.isEnabled())
+        self.win.act_paste.trigger()
+        self.assertIs(self.canvas.tool, self.win.paste_tool)
+        self.assertIn('no layer called Roof', self.win.statusBar().currentMessage())
+        self.s.set_active_layer(doc.collision)               # changing layers doesn't stop pasting
+        self.assertIs(self.canvas.tool, self.win.paste_tool)
+
+        # The copied cells follow the cursor before the click, then land with their top-left cell there.
+        move(self.canvas, self.at(1, 1), Qt.NoButton)
+        preview, _ = self.canvas._mockup()
+        self.assertEqual(set(preview), {doc.base, doc.detail, doc.collision})
+        self.assertEqual(preview[doc.base][doc.index(1, 1)], source[(2, 3)][0])
+        self.canvas.grab()
+        self.click(self.at(1, 1))
+        for (x, y), (base, detail, flags) in source.items():
+            i = doc.index(x - 1, y - 2)
+            self.assertEqual((doc.base.data[i], doc.detail.data[i], doc.collision.data[i]), (base, detail, flags))
+
+        # Each click pastes again, cut at the map's edge; one undo takes a whole paste back.
+        self.click(self.at(6, 5))
+        self.assertEqual(doc.base.data[doc.index(7, 5)], source[(3, 3)][0])
+        self.s.tab.undo.undo()
+        self.assertEqual(doc.base.data[doc.index(7, 5)], -1)
+        self.assertEqual(doc.base.data[doc.index(1, 1)], source[(2, 3)][0])   # the first paste is still there
+
+        # Locked layers aren't pasted into.
+        doc.detail.locked = True
+        self.click(self.at(4, 0))
+        self.assertEqual(doc.detail.data[doc.index(4, 0)], -1)
+        self.assertEqual(doc.base.data[doc.index(4, 0)], source[(2, 3)][0])
+        self.assertIn('locked', self.win.statusBar().currentMessage())
+
+        QTest.keyClick(self.canvas, Qt.Key_Escape)           # Esc stops pasting
+        self.assertIs(self.canvas.tool, self.win.tools['select'])
+        self.assertEqual([list(layer.data) for layer in house.layers if layer.is_grid], before)   # source untouched
+        self.assertEqual(errors, [])
 
     def test_custom_layer_paints_over_base(self):
         doc = self.s.doc
@@ -309,15 +449,22 @@ class EditorTests(unittest.TestCase):
         dialog.duration.setValue(40)
         dialog._tile_clicked(29, 0)
         dialog._tile_clicked(5, 0)
-        self.assertEqual(self.s.doc.animations[29], [(29, 40), (5, 40)])
+        animations = self.s.doc.tile_animations
+        self.assertEqual(animations[29], [(29, 40), (5, 40)])
         dialog._tile_clicked(8, int(Qt.ShiftModifier))   # 6, 7, 8 after the last frame (5)
-        self.assertEqual([f.tile for f in self.s.doc.animations[29]], [29, 5, 6, 7, 8])
+        self.assertEqual([f.tile for f in animations[29]], [29, 5, 6, 7, 8])
         dialog.table.selectRow(1)
         dialog.duration.setValue(100)
         dialog._apply_duration(False)
-        self.assertEqual(self.s.doc.animations[29][1], (5, 100))
+        self.assertEqual(animations[29][1], (5, 100))
         dialog.table.item(0, 2).setText('70')        # inline edit
-        self.assertEqual(self.s.doc.animations[29][0], (29, 70))
+        self.assertEqual(animations[29][0], (29, 70))
+        # Saved with the tileset straight away; the map itself has nothing to save.
+        saved = json.loads((self.dir / 'tileset.gif.tiles.json').read_text())
+        self.assertEqual(saved['animations'][0], {'tile': 29, 'frames': [{'tile': 29, 'duration': 70},
+                         {'tile': 5, 'duration': 100}, {'tile': 6, 'duration': 40}, {'tile': 7, 'duration': 40},
+                         {'tile': 8, 'duration': 40}]})
+        self.assertFalse(self.s.dirty)
         # The map shows different frames over time.
         seen = set()
         for _ in range(30):
@@ -327,10 +474,13 @@ class EditorTests(unittest.TestCase):
         # Removing frames and undo.
         dialog.table.selectRow(4)
         dialog._remove()
-        self.assertEqual(len(self.s.doc.animations[29]), 4)
+        self.assertEqual(len(animations[29]), 4)
         for _ in range(6):
             self.s.undo.undo()
-        self.assertNotIn(29, self.s.doc.animations)
+        self.assertNotIn(29, self.s.doc.tile_animations)
+        saved = json.loads((self.dir / 'tileset.gif.tiles.json').read_text())
+        self.assertEqual([a['tile'] for a in saved['animations']], [49])
+        self.assertFalse(self.s.dirty)
         dialog.close()
 
     def test_markers_and_rendering(self):
@@ -378,13 +528,116 @@ class EditorTests(unittest.TestCase):
         self.assertFalse(self.s.dirty)
         self.assertNotIn('*', self.win.windowTitle())
         data = json.loads((self.dir / 'house1.json').read_text())
-        self.assertEqual([l['kind'] for l in data['layers']], ['base', 'objects', 'tiles', 'collision'])
+        self.assertEqual([l['kind'] for l in data['layers']], ['base', 'detail', 'objects', 'tiles', 'collision'])
         # Stored relative to the map file.
         self.assertEqual((self.dir / data['tileset']).resolve(), (self.dir / 'tileset.gif').resolve())
         self.assertEqual(data['cells'][0], [21, 1])
-        self.assertEqual(data['layers'][2]['tiles'][3 * 20 + 3], 26)
-        self.assertEqual(data['layers'][1]['objects'][0]['x'], 152)
-        self.assertEqual(data['animations'][0]['tile'], 49)
+        self.assertEqual(data['layers'][3]['tiles'][3 * 20 + 3], 26)
+        self.assertEqual(data['layers'][2]['objects'][0]['x'], 152)
+        self.assertEqual(data['animations'], [])                  # they're in tileset.gif.tiles.json
+
+    # --- tile properties (collision and animations that belong to the tile) ----------------------------
+    def catch_errors(self) -> list:
+        """Exceptions inside Qt event handlers (painting, say) are printed, not raised: collect them."""
+        import sys
+        errors, hook = [], sys.excepthook
+        sys.excepthook = lambda kind, error, trace: errors.append(error)
+        self.addCleanup(setattr, sys, 'excepthook', hook)
+        return errors
+
+    @staticmethod
+    def menu_action(menu, label):
+        return next(a for a in menu.actions() if a.text().startswith(label))
+
+    def test_tile_collision_from_the_tileset_menu(self):
+        from mapeditor.model import Stamp
+        errors = self.catch_errors()
+        doc, panel = self.s.doc, self.win.tileset_panel
+        props = doc.tile_properties
+        # A floor cell: a tile with nothing painted on the Collision layer.
+        i = next(i for i, (t, f) in enumerate(zip(doc.base.data, doc.collision.data)) if t >= 0 and not f)
+        tile, cx, cy = doc.base.data[i], i % doc.width, i // doc.width
+        cells = [(j % doc.width, j // doc.width) for j, t in enumerate(doc.base.data) if t == tile]
+        self.assertGreater(len(cells), 1)
+
+        menu = panel.tile_menu(tile)
+        self.assertEqual(menu.actions()[0].text(), f'Collision of tile {tile}:')
+        solid = self.menu_action(menu, 'Solid')
+        self.assertFalse(solid.isChecked())
+        self.assertFalse(self.menu_action(menu, 'No collision').isEnabled())
+        solid.trigger()
+        self.assertEqual(props.flags[tile], 1)
+        self.assertTrue(all(doc.flags_at(x, y) & 1 for x, y in cells))   # every cell with that tile
+        self.assertEqual(doc.collision.data[i], 0)                        # nothing was painted
+        tiles_file = self.dir / 'tileset.gif.tiles.json'
+        self.assertIn({'tile': tile, 'flags': 1}, json.loads(tiles_file.read_text())['tiles'])
+        self.assertFalse(self.s.dirty)              # saved with the tileset; the map file has nothing new
+        self.assertTrue(self.menu_action(panel.tile_menu(tile), 'Solid').isChecked())
+        self.assertIn('on every map that uses tileset.gif', self.win.statusBar().currentMessage())
+
+        # The status bar says where a cell's collision comes from, and both views draw it.
+        self.s.set_active_layer(doc.collision)
+        self.win._show_hover(self.canvas._event(self.at(cx, cy), Qt.NoModifier))
+        self.assertEqual(self.win.value_label.text(), f'Flags: Solid  ·  from tile {tile}: Solid')
+        self.canvas.grab()
+        panel.view.grab()
+
+        # Erasing the Collision layer can't take it away, and says why.
+        self.use(doc.collision, 'eraser')
+        self.click(self.at(cx, cy))
+        self.assertIn(f'Tile {tile} has collision of its own (Solid)', self.win.statusBar().currentMessage())
+        self.assertTrue(doc.flags_at(cx, cy) & 1)
+
+        # Undo takes it out of the file too, and the map still has nothing to save.
+        self.s.undo.undo()
+        self.assertNotIn(tile, props.flags)
+        self.assertNotIn(tile, [t['tile'] for t in json.loads(tiles_file.read_text())['tiles']])
+        self.assertFalse(self.s.dirty)
+        self.s.undo.redo()
+        self.assertEqual(props.flags[tile], 1)
+        self.assertFalse(self.s.dirty)
+
+        # Several tiles selected in the tileset: right-clicking one of them changes them all.
+        self.s.set_stamp(Stamp(2, 1, (60, 61)))
+        menu = panel.tile_menu(61)
+        self.assertEqual(menu.actions()[0].text(), 'Collision of the 2 selected tiles:')
+        self.menu_action(menu, 'Water').trigger()
+        self.assertEqual((props.flags[60], props.flags[61]), (2, 2))
+        self.menu_action(panel.tile_menu(60), 'No collision').trigger()
+        self.assertNotIn(60, props.flags)
+        self.assertNotIn(61, props.flags)
+        self.assertEqual(panel.menu_tiles(62), [62])    # a tile outside the selection is on its own
+        self.assertEqual(errors, [])
+
+    def test_tile_properties_go_with_the_tileset_to_every_map(self):
+        from mapeditor.model import Frame, MapDocument, save_map
+        folder = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, folder)
+        shutil.copy(self.dir / 'tileset.gif', folder / 'tileset.gif')
+        old = MapDocument.new(20, 15, tileset=folder / 'tileset.gif')
+        old.animations = {49: [Frame(49, 200), Frame(50, 200)]}   # saved in the map, the old way
+        save_map(old, folder / 'old.json')
+        save_map(MapDocument.new(20, 15, tileset=folder / 'tileset.gif'), folder / 'new.json')
+
+        # Opening the project moves the animation into the tileset's file, and out of old.json.
+        self.assertTrue(self.win.open_project(folder))
+        tiles_file = folder / 'tileset.gif.tiles.json'
+        self.assertEqual([a['tile'] for a in json.loads(tiles_file.read_text())['animations']], [49])
+        self.assertEqual(json.loads((folder / 'old.json').read_text())['animations'], [])
+        # So the new map plays it.
+        self.assertTrue(self.win.open_path(folder / 'new.json'))
+        self.assertIn('Moved 1 tile animation from old into tileset.gif.tiles.json',
+                      self.win.statusBar().currentMessage())
+        new = self.s.tab
+        self.assertEqual(new.doc.tile_animations[49], [(49, 200), (50, 200)])
+        self.assertFalse(new.dirty)
+
+        # Collision set through one map is on the other, which reads the same file.
+        self.menu_action(self.win.tileset_panel.tile_menu(49), 'Damage').trigger()
+        self.assertTrue(self.win.open_path(folder / 'old.json'))
+        self.assertIs(self.s.doc.tile_properties, new.doc.tile_properties)
+        self.assertEqual(self.s.doc.tile_flags(49), 4)
+        self.assertFalse(self.s.dirty or new.dirty)
 
     def test_unsaved_changes_prompt(self):
         self.use(self.s.doc.base, 'brush')
@@ -722,6 +975,141 @@ class EditorTests(unittest.TestCase):
         panel.tree.itemActivated.emit(panel.tree.topLevelItem(1), 0)          # double-click opens it
         self.assertEqual(self.s.path, self.dir / 'overworld.json')
         self.assertEqual(self.win.tab_bar.count(), 3)
+
+    def test_neighbouring_maps_show_around_the_map(self):
+        from PyQt5.QtGui import QColor
+        from mapeditor.model import MapDocument, Stamp, save_map
+        from mapeditor.ui.map_canvas import NEIGHBOUR_MARGIN
+        errors = self.catch_errors()
+        ws, canvas, house = self.win.workspace, self.canvas, self.s.doc   # house1: 20 x 15 tiles, at (0, 0)
+        for name, tile in (('east', 29), ('southwest', 30), ('far', 31)):
+            doc = MapDocument.new(20, 15, 16, 16, self.dir / 'tileset.gif')
+            doc.base.data = [tile] * doc.cell_count
+            save_map(doc, self.dir / f'{name}.json')
+        ws.rescan()
+        self.assertEqual(canvas.neighbours, [])                  # new maps go in a row with gaps between
+        self.assertEqual(canvas.origin, QPoint(0, 0))
+        ws.move_map('east', 320, 0)
+        ws.move_map('southwest', -320, 240)                      # only touches house1's bottom-left corner
+        ws.move_map('far', 960, 0)                               # an empty cell away from house1
+        self.assertEqual(sorted((n.name, n.dx, n.dy) for n in canvas.neighbours),
+                         [('east', 320, 0), ('southwest', -320, 240)])
+        cw, ch, m = canvas.cw, canvas.ch, NEIGHBOUR_MARGIN
+        self.assertEqual(canvas.origin, QPoint(m * cw, 0))      # margins left, right and below; none above
+        self.assertEqual((canvas.width(), canvas.height()), ((20 + 2 * m) * cw, (15 + m) * ch))
+
+        # They're drawn greyed out; the corner with no map stays empty.
+        image = canvas.grab().toImage()
+        from mapeditor.ui import theme
+        empty = QColor(theme.CANVAS_BG).rgb()
+        self.assertNotEqual(image.pixel(self.at(21, 3)), empty)             # east
+        self.assertNotEqual(image.pixel(self.at(-2, 16)), empty)            # southwest
+        self.assertEqual(image.pixel(self.at(21, 16)), empty)               # nothing south-east
+        self.assertEqual(errors, [])
+
+        # Clicks still land on the right cells of this map.
+        self.use(house.base, 'brush')
+        self.s.set_stamp(Stamp.single(7))
+        self.click(self.at(19, 0))
+        self.assertEqual(self.cell(house.base, 19, 0), 7)
+        # Over a neighbour the brush shows no preview (a click there paints nothing), and a click picks its tile.
+        before = list(house.base.data)
+        move(canvas, self.at(20, 0), Qt.NoButton)
+        self.assertEqual(canvas._mockup(), ({}, []))
+        self.assertEqual(self.win.value_label.text(), 'Tile 29 on Base  ·  click to pick it')
+        canvas.grab()                                            # the cell to pick is outlined
+        self.click(self.at(21, 3))
+        self.assertEqual(house.base.data, before)
+        self.assertEqual(self.s.stamp, Stamp.single(29))
+        self.assertIn("Picked tile 29 from east's Base layer (cell 1, 3)", self.win.statusBar().currentMessage())
+        self.click(self.at(19, 1))                               # and paints with it here
+        self.assertEqual(self.cell(house.base, 19, 1), 29)
+
+        # Hovering one says which map and cell it is; double-clicking opens it there.
+        move(canvas, self.at(22, 4), Qt.NoButton)
+        self.assertEqual(self.win.cell_label.text(), 'east: cell 2, 4 (double-click to open)')
+        QTest.mouseDClick(canvas, Qt.LeftButton, Qt.NoModifier, self.at(22, 4))
+        self.pump()
+        self.assertEqual(self.s.path, self.dir / 'east.json')
+        self.assertEqual([n.name for n in canvas.neighbours], ['house1'])   # house1, with the unsaved edit
+        self.assertEqual(canvas.origin, QPoint(m * canvas.cw, 0))
+
+        # View > Neighbouring Maps (N) turns it off.
+        self.win.act_neighbours.trigger()
+        self.assertEqual((canvas.neighbours, canvas.origin), ([], QPoint(0, 0)))
+        self.assertEqual((canvas.width(), canvas.height()), (20 * canvas.cw, 15 * canvas.ch))
+        self.win.act_neighbours.trigger()
+        self.assertEqual([n.name for n in canvas.neighbours], ['house1'])
+        self.assertEqual(errors, [])
+
+    def test_pick_a_tile_from_a_neighbouring_map(self):
+        from mapeditor.model import EMPTY_TILE, GridLayer, LayerKind, MapDocument, Stamp, save_map
+        errors = self.catch_errors()
+        ws, canvas, house = self.win.workspace, self.canvas, self.s.doc
+        east = MapDocument.new(20, 15, 16, 16, self.dir / 'tileset.gif')
+        east.base.data = [29] * east.cell_count
+        east.detail.data[east.index(0, 2)] = 26
+        roof = GridLayer('Roof', LayerKind.TILES, [EMPTY_TILE] * east.cell_count)
+        roof.data[east.index(2, 2)] = 62
+        east.layers.insert(east.layers.index(east.objects), roof)
+        save_map(east, self.dir / 'east.json')
+        shutil.copy(self.dir / 'tileset.gif', self.dir / 'other.gif')
+        west = MapDocument.new(20, 15, 16, 16, self.dir / 'other.gif')
+        west.base.data = [5] * west.cell_count
+        save_map(west, self.dir / 'west.json')
+        ws.rescan()
+        ws.move_map('east', 320, 0)
+        ws.move_map('west', -320, 0)
+        self.assertEqual(sorted(n.name for n in canvas.neighbours), ['east', 'west'])
+        message = self.win.statusBar().currentMessage
+
+        # It picks the tile on top there, and selects the same layer here.
+        self.use(house.base, 'brush')
+        move(canvas, self.at(20, 2), Qt.NoButton)
+        self.assertEqual(self.win.value_label.text(), 'Tile 26 on Detail  ·  click to pick it')
+        self.click(self.at(20, 2))
+        self.assertEqual(self.s.stamp, Stamp.single(26))
+        self.assertIs(self.s.active_layer, house.detail)
+        self.assertIs(canvas.tool, self.win.tools['brush'])
+        self.assertIn("from east's Detail layer (cell 0, 2), and selected Detail here", message())
+        self.click(self.at(19, 2))                               # painted on Detail, where it was
+        self.assertEqual(self.cell(house.detail, 19, 2), 26)
+        self.click(self.at(21, 3))                               # only Base there
+        self.assertEqual((self.s.stamp, self.s.active_layer), (Stamp.single(29), house.base))
+
+        # A tile layer this map doesn't have: the tile is picked, the active layer stays, and it says why.
+        self.click(self.at(22, 2))
+        self.assertEqual((self.s.stamp, self.s.active_layer), (Stamp.single(62), house.base))
+        self.assertIn("no layer called 'Roof'", message())
+        house_roof = GridLayer('Roof', LayerKind.TILES, [EMPTY_TILE] * house.cell_count)
+        house.layers.insert(house.layers.index(house.objects), house_roof)
+        self.s.layersChanged.emit()
+        self.click(self.at(22, 2))
+        self.assertIs(self.s.active_layer, house_roof)
+
+        # A layer hidden on the neighbour isn't drawn there, so the tile under it is picked.
+        east_doc = next(n.doc for n in canvas.neighbours if n.name == 'east')
+        east_doc.detail.visible = False
+        self.click(self.at(20, 2))
+        self.assertEqual((self.s.stamp, self.s.active_layer), (Stamp.single(29), house.base))
+        east_doc.detail.visible = True
+
+        # From Collision or Objects too. Right-click picks with any tool; Select keeps its left click.
+        self.use(house.collision, 'brush')
+        self.click(self.at(20, 2))
+        self.assertEqual((self.s.stamp, self.s.active_layer), (Stamp.single(26), house.detail))
+        self.use(house.objects, 'select')
+        self.click(self.at(21, 5))
+        self.assertIs(self.s.active_layer, house.objects)
+        self.click(self.at(21, 5), Qt.RightButton)
+        self.assertEqual((self.s.stamp, self.s.active_layer), (Stamp.single(29), house.base))
+
+        # A map with another tileset: its tile numbers would be other pictures here, so nothing is picked.
+        self.use(house.detail, 'brush')
+        self.click(self.at(-1, 0))
+        self.assertEqual((self.s.stamp, self.s.active_layer), (Stamp.single(29), house.detail))
+        self.assertIn('another tileset', message())
+        self.assertEqual(errors, [])
 
     def test_tabs_each_have_their_own_history(self):
         self.make_overworld()

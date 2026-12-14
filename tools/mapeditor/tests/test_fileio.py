@@ -25,8 +25,9 @@ class FileTests(unittest.TestCase):
         doc.collision.data = [1, 0, 0, 0, 2, 17]
         decor = GridLayer('Decor', LayerKind.TILES, [EMPTY_TILE, 9, EMPTY_TILE, EMPTY_TILE, EMPTY_TILE, 10], locked=True)
         roof = GridLayer('Roof', LayerKind.TILES, [7] * 6, visible=False)
-        doc.layers[1:1] = [decor]
-        doc.layers.insert(3, roof)   # above Objects
+        doc.detail.data = [EMPTY_TILE, EMPTY_TILE, 8, EMPTY_TILE, EMPTY_TILE, EMPTY_TILE]
+        doc.layers[2:2] = [decor]    # above Detail
+        doc.layers.insert(4, roof)   # above Objects
         doc.objects.objects = [
             MapObject(doc.take_object_id(), 32, 16, 16, 16, 'front_door', 'door',
                       properties={'map': 'overworld', 'spawn': 'house1', 'locked': False, 'cost': 3, 'speed': 1.5}),
@@ -71,7 +72,9 @@ class FileTests(unittest.TestCase):
                   'tile_names': [[5, 1, 'WALL']], 'animations': [{'tile': 5, 'frames': [{'tile': 6, 'duration': 90}]}]}
         doc = document_from_json(legacy, self.dir / 'old.json')
         self.assertEqual(doc.format_version, 1)
-        self.assertEqual([l.kind for l in doc.layers], [LayerKind.BASE, LayerKind.OBJECTS, LayerKind.COLLISION])
+        self.assertEqual([l.kind for l in doc.layers],
+                         [LayerKind.BASE, LayerKind.DETAIL, LayerKind.OBJECTS, LayerKind.COLLISION])
+        self.assertEqual(doc.detail.data, [EMPTY_TILE] * doc.cell_count)   # old maps get an empty Detail layer
         self.assertEqual(doc.base.data, [5, -1])
         self.assertEqual(doc.collision.data, [1, 0])
         self.assertEqual(doc.tileset, (self.dir / 'tiles.png').resolve())   # found next to the map by name
@@ -82,7 +85,7 @@ class FileTests(unittest.TestCase):
         data = {'version': 2, 'width': 1, 'height': 1, 'tile_width': 8, 'tile_height': 8,
                 'layers': [{'name': 'Decor', 'kind': 'tiles', 'tiles': [3]}]}
         doc = document_from_json(data, self.dir / 'm.json')
-        self.assertEqual([l.name for l in doc.layers], ['Base', 'Decor', 'Objects', 'Collision'])
+        self.assertEqual([l.name for l in doc.layers], ['Base', 'Detail', 'Decor', 'Objects', 'Collision'])
 
     def test_errors_explain_the_problem(self):
         base = {'version': 2, 'width': 2, 'height': 1, 'tile_width': 16, 'tile_height': 16}
