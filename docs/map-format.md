@@ -38,6 +38,8 @@ struct MapFile
     std::optional<int> version;           // 2; left out means version 1 (see "Version 1 maps")
     std::optional<std::string> tileset;   // the tileset image, relative to the map file, with "/" separators;
                                           // null when the map has no tileset yet
+    std::optional<std::string> music;     // default "": no music; the music file played on this map, such as
+                                          // "town.ogg", kept as written (the game decides where to look for it)
     int width;                            // in cells, at least 1
     int height;                           // in cells, at least 1; width * height is at most 250,000
     int tile_width;                       // in pixels, 1 to 512
@@ -253,6 +255,7 @@ setting `WRITE_LEGACY_CELLS = False` in `tools/mapeditor/model/fileio.py` stops 
 |---|---|
 | `width`, `height`, `tile_width`, `tile_height` | map and tile size; 0 fails the load |
 | `tileset` | the image; must be a string, so a map with no tileset doesn't load |
+| `music` | `MapData::music`, the text as written; empty when the key is missing. Nothing plays it yet |
 | `layers`: `base`, `detail` and `tiles` | `MapData::ground` (Base, Detail and tile layers under Objects) and `MapData::overhead` (tile layers above Objects) |
 | `layers`: `collision` | painted flags, the start of `MapData::collision` |
 | `layers`: `objects` | `MapData::objects`; `Scene` uses the doors, nothing uses the other objects yet |
@@ -308,6 +311,7 @@ tile 89 on one cell, one cell has Water painted, and a `Roof` layer above Object
   "format": "classclass-map",
   "version": 2,
   "tileset": "tileset.png",
+  "music": "house.ogg",
   "width": 4,
   "height": 3,
   "tile_width": 16,

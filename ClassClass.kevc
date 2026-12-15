@@ -9,6 +9,14 @@
     "includeDirs": [],
     "releaseOptimization": "-O2"
   },
+  "customButtons": [
+    {
+      "command": "python3 ./tools/tilemap_editor.py",
+      "inRunTab": true,
+      "onToolbar": true,
+      "text": "TileMap Editor"
+    }
+  ],
   "excludedSources": [],
   "kevcFormat": 1,
   "kind": "cpp-cmake",

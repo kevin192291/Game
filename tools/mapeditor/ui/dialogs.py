@@ -72,6 +72,10 @@ class MapSettingsDialog(QDialog):
         self.tile_h = _spin(1, MAX_TILE_SIZE, props.tile_height)
         self.width = _spin(1, 2000, props.width)
         self.height = _spin(1, 2000, props.height)
+        self.music = QLineEdit(props.music)
+        self.music.setPlaceholderText('No music')
+        self.music.setToolTip('The music file the game plays on this map, such as town.ogg.\n'
+                              'Stored as text in the map; leave it empty for no music.')
         tile_row, map_row = QHBoxLayout(), QHBoxLayout()
         for row, a, b, unit in ((tile_row, self.tile_w, self.tile_h, 'px'), (map_row, self.width, self.height, 'tiles')):
             row.addWidget(a)
@@ -82,6 +86,7 @@ class MapSettingsDialog(QDialog):
         form.addRow('Tileset', self.tileset)
         form.addRow('Tile size', tile_row)
         form.addRow('Map size', map_row)
+        form.addRow('Music', self.music)
         if note:
             label = QLabel(note)
             label.setObjectName('hint')
@@ -95,7 +100,7 @@ class MapSettingsDialog(QDialog):
 
     def result_properties(self) -> MapProperties:
         return MapProperties(self.width.value(), self.height.value(), self.tile_w.value(), self.tile_h.value(),
-                             self.tileset.path())
+                             self.tileset.path(), self.music.text().strip())
 
     def map_name(self) -> str:
         return self.name.text().strip().strip('/').removesuffix('.json') if self.name is not None else ''

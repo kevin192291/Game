@@ -34,6 +34,7 @@ struct MapObject
 struct MapData
 {
     std::filesystem::path tileset;
+    std::string music;                       // music file name to play on this map, as written; empty: none
     sf::Vector2u mapSize{};
     sf::Vector2u tileSize{};
 

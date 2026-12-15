@@ -151,6 +151,8 @@ class MapDocument:
     tile_width: int
     tile_height: int
     tileset: Path | None = None
+    # The music played on this map: a file name the game looks up (e.g. "town.ogg"); "" for none.
+    music: str = ''
     layers: list[Layer] = field(default_factory=list)
     animations: dict[int, list[Frame]] = field(default_factory=dict)
     # Names for (tile id, collision flags) pairs, used by the C++ snippet export.

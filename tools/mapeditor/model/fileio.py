@@ -5,6 +5,7 @@ Format version 2 (written by this editor):
     {
       "format": "classclass-map", "version": 2,
       "tileset": "tileset.gif",              # relative to the map file
+      "music": "town.ogg",                   # a file name; "" for no music
       "width": 20, "height": 15, "tile_width": 16, "tile_height": 16,
       "layers": [                            # draw order, bottom to top
         {"name": "Base", "kind": "base", "visible": true, "locked": false, "tiles": [...]},
@@ -86,6 +87,7 @@ def document_from_json(data: object, path: Path) -> MapDocument:
         raise MapFormatError('tileset must be a file path')
     doc = MapDocument(width, height, tile_width, tile_height, resolve_tileset(tileset, path.parent))
     doc.format_version = version
+    doc.music = _str(data.get('music', ''), 'music')
 
     if 'layers' in data:
         layers = data['layers']
@@ -300,6 +302,7 @@ def map_to_json_text(doc: MapDocument, map_dir: Path) -> str:
         'format': FORMAT_NAME,
         'version': FORMAT_VERSION,
         'tileset': _relative_path(doc.tileset, map_dir),
+        'music': doc.music,
         'width': doc.width,
         'height': doc.height,
         'tile_width': doc.tile_width,

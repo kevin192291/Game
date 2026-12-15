@@ -144,6 +144,9 @@ public:
 
             map.tileset = json.at("tileset").get<std::string>();
 
+            // Optional: maps saved before it existed have no "music".
+            map.music = json.value("music", std::string{});
+
             // Support projects saved using absolute paths
             // by the Python editor.
             if (map.tileset.is_absolute() || !std::filesystem::exists(map.tileset))

@@ -1032,6 +1032,7 @@ class MainWindow(QMainWindow):
             return
         p = dialog.result_properties()
         doc = MapDocument.new(p.width, p.height, p.tile_width, p.tile_height, p.tileset)
+        doc.music = p.music
         if folder is None:
             tab = self.session.add_tab(doc, None)
             self.show_tab(tab)

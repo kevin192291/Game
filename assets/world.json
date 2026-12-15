@@ -3,9 +3,15 @@
     {"map": "house1", "x": 320, "y": -480, "width": 320, "height": 240, "col": 1, "row": -2},
     {"map": "house1-room2", "x": 640, "y": -480, "width": 320, "height": 240, "col": 2, "row": -2},
     {"map": "map1", "x": 0, "y": 0, "width": 320, "height": 240, "col": 0, "row": 0},
+    {"map": "map10", "x": 960, "y": 0, "width": 320, "height": 240, "col": 3, "row": 0},
+    {"map": "map11", "x": 960, "y": 240, "width": 320, "height": 240, "col": 3, "row": 1},
     {"map": "map2", "x": 320, "y": 0, "width": 320, "height": 240, "col": 1, "row": 0},
     {"map": "map3", "x": 640, "y": 0, "width": 320, "height": 240, "col": 2, "row": 0},
     {"map": "map4", "x": 320, "y": 240, "width": 320, "height": 240, "col": 1, "row": 1},
-    {"map": "map5", "x": 640, "y": 240, "width": 320, "height": 240, "col": 2, "row": 1}
+    {"map": "map5", "x": 640, "y": 240, "width": 320, "height": 240, "col": 2, "row": 1},
+    {"map": "map6", "x": 0, "y": 240, "width": 320, "height": 240, "col": 0, "row": 1},
+    {"map": "map7", "x": 320, "y": 480, "width": 320, "height": 240, "col": 1, "row": 2},
+    {"map": "map8", "x": 0, "y": 480, "width": 320, "height": 240, "col": 0, "row": 2},
+    {"map": "map9", "x": 0, "y": 720, "width": 320, "height": 240, "col": 0, "row": 3}
   ]
 }

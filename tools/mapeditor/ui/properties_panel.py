@@ -5,6 +5,8 @@ Custom properties are typed (text, int, float, bool) and saved as real JSON type
 game can read them directly, e.g. a door's {"to_map": "overworld", "to_x": 12, "to_y": 9}."""
 from __future__ import annotations
 
+import html
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QAbstractItemView, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                              QLineEdit, QPushButton, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
@@ -244,6 +246,7 @@ class PropertiesPanel(QWidget):
         self.map_info.setText(
             f'<b>Map</b> {doc.width} x {doc.height} tiles, {doc.tile_width} x {doc.tile_height} px each<br>'
             f'<b>Tileset</b> {tileset}<br>'
+            f'<b>Music</b> {html.escape(doc.music) if doc.music else "none"}<br>'
             f'<b>Layers</b> {len(doc.layers)}  ·  <b>Animated tiles</b> {len(doc.tile_animations)}<br>'
             f'<b>Objects</b> {counts["tile"]} tiles, {counts["rect"]} zones, {counts["point"]} points')
         if layer.kind is LayerKind.OBJECTS:

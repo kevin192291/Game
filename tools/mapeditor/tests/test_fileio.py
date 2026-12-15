@@ -36,6 +36,7 @@ class FileTests(unittest.TestCase):
         ]
         doc.animations = {49: [Frame(49, 200), Frame(50, 120)]}
         doc.tile_names = {(29, 0): 'GRASS'}
+        doc.music = 'town.ogg'
         return doc
 
     def test_round_trip(self):
@@ -51,6 +52,7 @@ class FileTests(unittest.TestCase):
         self.assertIs(type(back.objects.objects[0].properties['speed']), float)
         self.assertEqual(back.animations, doc.animations)
         self.assertEqual(back.tile_names, doc.tile_names)
+        self.assertEqual(back.music, 'town.ogg')
         self.assertEqual(back.next_object_id, 4)
         self.assertEqual(back.tileset, (self.dir / 'tiles.png').resolve())
 
@@ -61,6 +63,7 @@ class FileTests(unittest.TestCase):
         data = json.loads(text)
         self.assertEqual(data['version'], 2)
         self.assertEqual(data['tileset'], 'tiles.png')     # relative to the map
+        self.assertEqual(data['music'], 'town.ogg')        # stored as written
         # The current game reads `cells`: [Base tile, Collision flags] per cell.
         self.assertEqual(data['cells'], [[1, 1], [2, 0], [3, 0], [4, 0], [5, 2], [6, 17]])
         self.assertIn('      "tiles": [\n        1, 2, 3,\n        4, 5, 6\n      ]', text)   # one row per line
@@ -80,6 +83,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(doc.tileset, (self.dir / 'tiles.png').resolve())   # found next to the map by name
         self.assertEqual(doc.animations, {5: [Frame(6, 90)]})
         self.assertEqual(doc.tile_names, {(5, 1): 'WALL'})
+        self.assertEqual(doc.music, '')                    # maps from before music have none
 
     def test_missing_fixed_layers_are_added(self):
         data = {'version': 2, 'width': 1, 'height': 1, 'tile_width': 8, 'tile_height': 8,
@@ -98,6 +102,7 @@ class FileTests(unittest.TestCase):
              'duration must be between 1'),
             ({**base, 'version': 9, 'layers': []}, 'format 9'),
             ({**base, 'width': True, 'layers': []}, 'width must be a whole number'),
+            ({**base, 'music': 3, 'layers': []}, 'music must be text'),
             ({**base, 'layers': [{'kind': 'objects', 'objects': [{'id': 1, 'x': 0, 'y': 0}, {'id': 1, 'x': 0, 'y': 0}]}]},
              'unique'),
             (base, 'neither "layers" nor "cells"'),

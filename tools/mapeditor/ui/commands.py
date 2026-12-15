@@ -296,14 +296,15 @@ class MapProperties:
     tile_width: int
     tile_height: int
     tileset: Path | None
+    music: str = ''
 
     @classmethod
     def of(cls, doc) -> MapProperties:
-        return cls(doc.width, doc.height, doc.tile_width, doc.tile_height, doc.tileset)
+        return cls(doc.width, doc.height, doc.tile_width, doc.tile_height, doc.tileset, doc.music)
 
 
 class MapPropertiesCommand(_Command):
-    """Resize the map (anchored top-left), change the tile size, or switch the tileset image."""
+    """Resize the map (anchored top-left), change the tile size, switch the tileset image or set the music."""
 
     def __init__(self, session, after: MapProperties) -> None:
         super().__init__(session, 'Change map properties')
@@ -320,6 +321,7 @@ class MapPropertiesCommand(_Command):
                           (doc.tileset, doc.tile_width, doc.tile_height)
         doc.width, doc.height = props.width, props.height
         doc.tile_width, doc.tile_height, doc.tileset = props.tile_width, props.tile_height, props.tileset
+        doc.music = props.music
         for layer, values in data.items():
             layer.data = list(values)
         self.session.notify_map_properties(tileset_changed)

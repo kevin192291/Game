@@ -515,6 +515,21 @@ class EditorTests(unittest.TestCase):
         self.assertEqual((doc.width, doc.height, len(doc.base.data)), (20, 15, 300))
         self.assertEqual(self.cell(doc.base, 8, 0), 49)
 
+    def test_map_properties_music_and_undo(self):
+        from mapeditor.ui.commands import MapProperties, MapPropertiesCommand
+        doc = self.s.doc
+        props = MapProperties.of(doc)
+        self.assertEqual(props.music, '')
+        props.music = 'house.ogg'
+        self.s.push(MapPropertiesCommand(self.s, props))
+        self.assertEqual(doc.music, 'house.ogg')
+        self.assertEqual((doc.width, doc.height), (20, 15))   # nothing else changed
+        self.assertIn('house.ogg', self.win.properties_panel.map_info.text())
+        self.assertTrue(self.win.save())
+        self.assertEqual(json.loads((self.dir / 'house1.json').read_text())['music'], 'house.ogg')
+        self.s.undo.undo()
+        self.assertEqual(doc.music, '')
+
     def test_save_writes_layers_and_game_compatible_cells(self):
         doc = self.s.doc
         self.s.set_active_layer(doc.objects)
