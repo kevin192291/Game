@@ -1158,6 +1158,91 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(len(self.s.tabs), 1)
         self.assertIsNone(self.s.path)
 
+    def tab_menu(self, index, choice=None):
+        """Right-click tab `index` and pick `choice` from its menu (None: just close it). Returns which of the menu's
+        items were enabled, by text."""
+        found, errors = {}, []
+
+        def poke(tries=0):
+            menu = QApplication.activePopupWidget()
+            if menu is None:
+                if tries < 100:
+                    QTimer.singleShot(10, lambda: poke(tries + 1))
+                else:
+                    errors.append(AssertionError('the tab menu did not open'))
+                return
+            actions = {a.text(): a for a in menu.actions() if a.text()}
+            found.update({text: a.isEnabled() for text, a in actions.items()})
+            menu.close()
+            if choice is not None:
+                actions[choice].trigger()
+
+        QTimer.singleShot(0, poke)
+        self.win._tab_menu(self.win.tab_bar.tabRect(index).center())
+        self.pump(10)
+        if errors:
+            raise errors[0]
+        return found
+
+    def test_tab_menu_closes_tabs_on_either_side_or_all_others_but_never_the_world(self):
+        from mapeditor.model import MapDocument, save_map
+        for name in ('a', 'b', 'c'):
+            save_map(MapDocument.new(10, 10, 16, 16, self.dir / 'tileset.gif'), self.dir / f'{name}.json')
+            self.assertTrue(self.win.open_path(self.dir / f'{name}.json'))
+        house1, a, b, c = self.s.tabs
+        bar = self.win.tab_bar
+        titles = lambda: [bar.tabText(i).split(' (')[0] for i in range(bar.count())]
+        self.assertEqual(titles(), ['World', 'house1', 'a', 'b', 'c'])
+
+        # The World tab: nothing to its left, and it can't close itself.
+        self.assertEqual(self.tab_menu(0), {'Close': False, 'Close Others': True, 'Close All to the Left': False,
+                                            'Close All to the Right': True})
+        self.assertEqual(self.tab_menu(4), {'Close': True, 'Close Others': True, 'Close All to the Left': True,
+                                            'Close All to the Right': False})
+
+        self.assertIs(self.s.tab, c)
+        self.tab_menu(3, 'Close All to the Right')               # on b: c closes, and b takes its place on screen
+        self.assertEqual(self.s.tabs, [house1, a, b])
+        self.assertIs(self.s.tab, b)
+        self.assertEqual(titles(), ['World', 'house1', 'a', 'b'])
+        self.assertEqual(bar.currentIndex(), 3)
+
+        self.win.show_tab(a)                                     # unsaved changes in a
+        self.use(self.s.doc.base, 'brush')
+        self.s.select_tile(5)
+        self.click(self.at(1, 1))
+        self.assertTrue(a.dirty)
+        self.win.show_tab(b)
+        asked = []
+        original = QMessageBox.question
+        self.addCleanup(setattr, QMessageBox, 'question', original)
+        QMessageBox.question = lambda *args, **kw: asked.append(args[2]) or QMessageBox.Cancel
+        self.tab_menu(3, 'Close All to the Left')                # asks about a only; Cancel closes nothing
+        self.assertEqual(asked, ['Save the changes to a.json?'])
+        self.assertEqual(self.s.tabs, [house1, a, b])
+        QMessageBox.question = lambda *args, **kw: QMessageBox.Discard
+        self.tab_menu(3, 'Close All to the Left')
+        self.assertEqual(self.s.tabs, [b])
+        self.assertEqual(titles(), ['World', 'b'])
+
+        # Close Others while the World is on screen: it stays there, with the kept map behind it.
+        self.assertTrue(self.win.open_path(self.dir / 'c.json'))
+        c = self.s.tab
+        self.win.show_world()
+        self.tab_menu(1, 'Close Others')
+        self.assertEqual(self.s.tabs, [b])
+        self.assertIs(self.s.tab, b)
+        self.assertTrue(self.win.in_world)
+        self.assertEqual(bar.currentIndex(), 0)
+        self.assertIs(self.s.undo_group.activeStack(), self.win.workspace.world_undo)
+
+        # From the World tab, closing every map leaves a new untitled one, as closing the last tab does.
+        self.tab_menu(0, 'Close Others')
+        self.assertEqual(len(self.s.tabs), 1)
+        self.assertIsNone(self.s.path)
+        self.assertEqual(titles(), ['World', self.s.tab.title])
+        self.assertTrue(self.win.in_world)
+
     def test_two_way_door_adds_its_door_back_and_undoes_together(self):
         door, back, overworld = self.make_pair()
         house1 = self.s.tab

@@ -365,6 +365,8 @@ class MainWindow(QMainWindow):
         s.editDoorRequested.connect(lambda obj, zone: self.edit_door(obj, zone))
         self.tab_bar.currentChanged.connect(self._on_tab_bar_changed)
         self.tab_bar.tabCloseRequested.connect(lambda i: i > 0 and self.close_tab(self.session.tabs[i - 1]))
+        self.tab_bar.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tab_bar.customContextMenuRequested.connect(self._tab_menu)
         self.world.openRequested.connect(self.open_path)
         self.world.newMapRequested.connect(self.new_map_at)
         self.world.deleteRequested.connect(self.delete_map)
@@ -498,6 +500,53 @@ class MainWindow(QMainWindow):
         s.remove_tab(tab)
         self._sync_tabs()
         return True
+
+    def close_tabs(self, tabs: list[MapTab], keep: MapTab | None = None) -> bool:
+        """Close several map tabs, asking once about their unsaved changes. If the map on screen closes, `keep`
+        (or the first map left) takes its place. Closing every map leaves a new untitled one, as Close Tab does."""
+        s = self.session
+        tabs = [t for t in s.tabs if t in tabs]   # in tab order
+        if not tabs:
+            return True
+        if not self.maybe_save_all(tabs):
+            return False
+        left = [t for t in s.tabs if t not in tabs]
+        blank = not left
+        if blank:
+            left = [tabs.pop(0)]                  # becomes the new untitled map
+        if s.tab not in left:
+            target = keep if keep in left else left[0]
+            if self.in_world:
+                s.activate(target)
+                s.undo_group.setActiveStack(self.workspace.world_undo)
+            else:
+                self.show_tab(target)
+        for tab in tabs:
+            s.remove_tab(tab)
+        if blank:
+            s.set_document(MapDocument.new(tileset=self.default_tileset()), None)
+            if not self.in_world:
+                self.view.fit()
+        self._sync_tabs()
+        return True
+
+    def _tab_menu(self, pos) -> None:
+        """Right-click on a tab: close it, the others, or the ones on one side. The World tab never closes."""
+        index = self.tab_bar.tabAt(pos)
+        if index < 0:
+            return
+        tabs = self.session.tabs
+        tab = tabs[index - 1] if index > 0 else None   # None: the World tab
+        others = [t for t in tabs if t is not tab]
+        to_left, to_right = tabs[:max(index - 1, 0)], tabs[index:]
+        menu = QMenu(self)
+        menu.addAction('Close', lambda: self.close_tab(tab)).setEnabled(tab is not None)
+        menu.addSeparator()
+        for text, group in (('Close Others', others), ('Close All to the Left', to_left),
+                            ('Close All to the Right', to_right)):
+            menu.addAction(text, lambda group=group: self.close_tabs(group, tab)).setEnabled(bool(group))
+        menu.exec_(self.tab_bar.mapToGlobal(pos))
+        menu.setParent(None)   # Python owns it now, so it goes when this returns
 
     def _close_all_tabs(self) -> None:
         """Forget every open map (after maybe_save_all) and leave one untitled tab."""
@@ -1227,9 +1276,10 @@ class MainWindow(QMainWindow):
             return self.save(tab)
         return answer == QMessageBox.Discard
 
-    def maybe_save_all(self) -> bool:
-        """Before quitting or switching projects. False if the user cancelled."""
-        dirty = [t for t in self.session.tabs if t.dirty]
+    def maybe_save_all(self, tabs: list[MapTab] | None = None) -> bool:
+        """Before quitting, switching projects or closing several tabs (`tabs`; every open map by default).
+        False if the user cancelled."""
+        dirty = [t for t in (self.session.tabs if tabs is None else tabs) if t.dirty]
         if not dirty:
             return True
         if len(dirty) == 1:
@@ -1238,7 +1288,8 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(self, 'Unsaved changes', f'These maps have unsaved changes:\n\n{names}\n\nSave them?',
                                       QMessageBox.SaveAll | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.SaveAll)
         if answer == QMessageBox.SaveAll:
-            return self.save_all()
+            # A list, not a generator: try to save every map even if one fails.
+            return self.save_all() if tabs is None else all([self.save(t) for t in dirty])
         return answer == QMessageBox.Discard
 
     def _remember(self, path: Path) -> None:
