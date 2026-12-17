@@ -46,7 +46,8 @@ Edges where two maps touch are drawn in blue; those maps are neighbours, and the
 other. A map that overlaps another gets a red border. Lines between maps are doors: green for a door and its door
 back, a dashed orange arrow for a door with no door back, a blue arrow for a one-way door. A red dot marks a door
 whose map is missing. Moves are saved to `world.json` at once and have their own undo history (Ctrl+Z while the
-World tab is showing). Double-click a map to open it.
+World tab is showing). Double-click a map to open it. The wheel scrolls the World (tilt it, or hold Shift, to
+scroll sideways); Ctrl + wheel zooms at the cursor.
 
 [Laying out the world](#laying-out-the-world) below covers where to put the overworld, houses and dungeons.
 

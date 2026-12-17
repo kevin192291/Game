@@ -14,7 +14,8 @@
 * Door links are drawn between maps: green for a door with its door back, orange (arrow)
   for a door that's missing its door back, blue for a deliberate one-way door, red for a door
   whose map is gone.
-* Double-click a map to open it. The wheel zooms; drag empty space to pan.
+* Double-click a map to open it. The wheel scrolls (tilt it to scroll sideways), Ctrl + wheel
+  zooms, Shift + wheel scrolls sideways; drag empty space to pan.
 """
 from __future__ import annotations
 
@@ -337,8 +338,19 @@ class WorldView(QGraphicsView):
         self.viewport().update()
 
     def wheelEvent(self, ev) -> None:
-        self.zoom_step(1 if ev.angleDelta().y() > 0 else -1)
-        ev.accept()
+        """Ctrl + wheel zooms at the cursor, Shift + wheel scrolls sideways (as in a map tab). The wheel alone
+        scrolls: up/down moves the vertical scroll bar, a wheel tilted left/right the horizontal one."""
+        dy = ev.angleDelta().y()
+        if ev.modifiers() & Qt.ControlModifier:
+            if dy:
+                self.zoom_step(1 if dy > 0 else -1)
+            ev.accept()
+        elif ev.modifiers() & Qt.ShiftModifier and dy:
+            bar = self.horizontalScrollBar()
+            bar.setValue(bar.value() - dy)
+            ev.accept()
+        else:
+            super().wheelEvent(ev)
 
     def contextMenuEvent(self, ev) -> None:
         item = self.itemAt(ev.pos())

@@ -363,7 +363,9 @@ SHORTCUTS = [
                    ('Double-click a map', 'Open it'), ('Double-click an empty cell', 'New map in that cell'),
                    ('Delete', 'Delete the selected map (its file goes to the trash; Ctrl+Z brings it back)'),
                    ('Right-click', 'New map here, delete a map, grid cell size, snap all maps to the grid'),
-                   ('Wheel', 'Zoom'), ('Drag empty space', 'Pan')]),
+                   ('Wheel', 'Scroll up / down (tilt the wheel: left / right)'),
+                   ('Shift + wheel', 'Scroll sideways'), ('Ctrl + wheel', 'Zoom at the cursor'),
+                   ('Drag empty space', 'Pan')]),
 ]
 
 
