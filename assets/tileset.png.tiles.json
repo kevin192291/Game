@@ -794,6 +794,7 @@
     {"tile": 876, "frames": [{"tile": 876, "duration": 550}, {"tile": 877, "duration": 550}, {"tile": 878, "duration": 550}, {"tile": 875, "duration": 550}]},
     {"tile": 877, "frames": [{"tile": 877, "duration": 550}, {"tile": 878, "duration": 550}, {"tile": 875, "duration": 550}, {"tile": 876, "duration": 550}]},
     {"tile": 878, "frames": [{"tile": 878, "duration": 550}, {"tile": 875, "duration": 550}, {"tile": 876, "duration": 550}, {"tile": 877, "duration": 550}]},
+    {"tile": 972, "frames": [{"tile": 972, "duration": 150}, {"tile": 973, "duration": 150}, {"tile": 974, "duration": 150}, {"tile": 975, "duration": 150}]},
     {"tile": 2947, "frames": [{"tile": 2947, "duration": 250}, {"tile": 2948, "duration": 250}, {"tile": 2949, "duration": 250}, {"tile": 2950, "duration": 250}]}
   ]
 }

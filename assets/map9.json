@@ -59,7 +59,18 @@
       "kind": "objects",
       "visible": true,
       "locked": false,
-      "objects": []
+      "objects": [
+        {
+          "id": 1,
+          "name": "",
+          "type": "monster_spawn",
+          "x": 92,
+          "y": 176,
+          "width": 0,
+          "height": 0,
+          "properties": {}
+        }
+      ]
     },
     {
       "name": "Collision",
@@ -86,7 +97,7 @@
     }
   ],
   "animations": [],
-  "next_object_id": 1,
+  "next_object_id": 2,
   "tile_names": [],
   "cells": [
     [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0], [628, 0],
