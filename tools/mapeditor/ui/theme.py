@@ -19,9 +19,10 @@ OBJECT_TYPE_COLORS = {
     'spawn': '#66bb6a', 'start': '#66bb6a',
     'trigger': '#ff9800', 'event': '#ff9800',
     'npc': '#f06292', 'chest': '#ffd54f', 'sign': '#ffd54f',
+    'monster_spawn': '#e040fb',   # drawn as a skull; the colour is for its name tag
 }
 OBJECT_DEFAULT_COLOR = '#ba68c8'
-OBJECT_TYPE_SUGGESTIONS = ['door', 'spawn', 'trigger', 'warp', 'npc', 'chest', 'sign']
+OBJECT_TYPE_SUGGESTIONS = ['door', 'spawn', 'monster_spawn', 'trigger', 'warp', 'npc', 'chest', 'sign']
 
 
 def object_color(type_name: str) -> QColor:

@@ -350,6 +350,57 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(self.cell(layer, 10, 10), 26)
         self.assertEqual(self.cell(doc.base, 10, 10), 29)
 
+    def test_monster_spawn_point_goes_where_clicked(self):
+        from mapeditor.ui.tools import MONSTER_SPAWN_TYPE
+        doc = self.s.doc
+        objs = doc.objects.objects
+        self.assertFalse(self.win.tool_actions['fill'].icon().isNull())      # 🪣
+        self.assertFalse(self.win.tool_actions['monster'].icon().isNull())   # 💀
+        # Picked on a tile layer, the tool switches to Objects.
+        self.s.set_active_layer(doc.base)
+        self.assertTrue(self.win.tool_actions['monster'].isEnabled())
+        self.win.select_tool('monster')
+        self.assertIs(self.s.active_layer, doc.objects)
+        self.assertIs(self.canvas.tool, self.win.tools['monster'])
+        # Never snapped, even with Snap on: the spawn goes on the pixel clicked.
+        self.s.set_view_option('snap_objects', True)
+        move(self.canvas, self.at(9, 12, 0.25, 0.75), Qt.NoButton)
+        self.canvas.grab()                                   # the skull under the cursor paints
+        self.click(self.at(9, 12, 0.25, 0.75))
+        self.assertEqual([(o.shape, o.type, o.x, o.y) for o in objs], [('point', MONSTER_SPAWN_TYPE, 148, 204)])
+        self.assertIs(self.s.selected, objs[0])
+        self.canvas.grab()                                   # the placed skull paints
+        # The skull is about a tile wide, and all of it can be clicked (an ordinary point is a small dot).
+        self.use(doc.objects, 'select')
+        self.s.select(None)
+        self.click(self.at(9, 12, 0.6, 0.75))
+        self.assertIs(self.s.selected, objs[0])
+        self.s.undo.undo()
+        self.assertEqual(objs, [])
+
+    def test_monster_spawn_flags_cells_on_collision(self):
+        from mapeditor.model.flags import MONSTER_SPAWN
+        doc = self.s.doc
+        coll = doc.collision
+        for x in range(6, 10):
+            coll.data[doc.index(x, 3)] = 0
+        coll.data[doc.index(6, 3)] = 1                       # painted Solid: flagging the cell keeps it
+        row = lambda: [self.cell(coll, x, 3) for x in range(6, 10)]
+        self.use(coll, 'monster')                            # on Collision the tool stays there
+        self.assertIs(self.s.active_layer, coll)
+        self.drag([self.at(6, 3), self.at(9, 3)])            # one jump: the stroke fills the gap
+        self.assertEqual(row(), [1 | MONSTER_SPAWN, MONSTER_SPAWN, MONSTER_SPAWN, MONSTER_SPAWN])
+        self.assertEqual(self.s.undo.undoText(), 'Flag monster spawns')
+        self.canvas.grab()                                   # skulls in the flagged cells paint
+        # A stroke that starts on a flagged cell unflags, and leaves the cells' other flags alone.
+        self.drag([self.at(6, 3), self.at(7, 3)])
+        self.assertEqual(row(), [1, 0, MONSTER_SPAWN, MONSTER_SPAWN])
+        self.assertEqual(self.s.undo.undoText(), 'Unflag monster spawns')
+        self.s.undo.undo()
+        self.assertEqual(row(), [1 | MONSTER_SPAWN, MONSTER_SPAWN, MONSTER_SPAWN, MONSTER_SPAWN])
+        self.s.undo.undo()
+        self.assertEqual(row(), [1, 0, 0, 0])
+
     def test_objects_zone_point_tile_select_move_nudge_delete(self):
         doc = self.s.doc
         objs = doc.objects.objects

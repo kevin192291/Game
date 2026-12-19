@@ -11,9 +11,10 @@ from PyQt5.QtWidgets import QScrollArea, QToolTip, QWidget
 from ..model import LayerKind, MapObject
 from ..model.clip import clamp_rect
 from ..model.doors import is_door, link_of
-from ..model.flags import flag_letters, primary_flag
+from ..model.flags import MONSTER_SPAWN, flag_letters, primary_flag
 from . import theme
-from .tools import MapEvent, PickerTool, Tool
+from .icons import SKULL, emoji_pixmap
+from .tools import MapEvent, PickerTool, Tool, is_monster_spawn
 
 ZOOM_LEVELS = (0.25, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8)
 DOOR_STATUS_COLORS = {'paired': None, 'one_way': None, 'no_back': '#ffa726', 'broken': '#ff5252'}
@@ -211,20 +212,27 @@ class MapCanvas(QWidget):
     def map_point(self, x: float, y: float) -> QPointF:
         return QPointF(x * self.sx, y * self.sy)
 
+    def monster_marker_size(self) -> int:
+        """Size of a monster spawn's skull on screen, in pixels: about a tile, but never too small to see."""
+        return max(14, min(40, round(min(self.cw, self.ch) * 0.9)))
+
+    def point_radius(self, obj: MapObject) -> float:
+        """How far from a point object's centre it is drawn (and can be clicked), in screen pixels."""
+        return self.monster_marker_size() / 2 if is_monster_spawn(obj) else POINT_RADIUS
+
     def object_rect(self, obj: MapObject, pad: float = 0) -> QRectF:
         if obj.shape == 'point':
             c = self.map_point(obj.x, obj.y)
-            r = POINT_RADIUS + pad
+            r = self.point_radius(obj) + pad
             return QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r)
         return self.map_rect(obj.x, obj.y, obj.width, obj.height).adjusted(-pad, -pad, pad, pad)
 
     def object_at(self, px: float, py: float) -> MapObject | None:
         """Topmost object under a map position (points get a few screen pixels of slack)."""
         layer = self.session.doc.objects
-        tolerance = (POINT_RADIUS + 2) / self.sx
         for obj in reversed(layer.objects):
             if obj.shape == 'point':
-                if math.hypot(px - obj.x, py - obj.y) <= tolerance:
+                if math.hypot(px - obj.x, py - obj.y) <= (self.point_radius(obj) + 2) / self.sx:
                     return obj
             elif obj.x <= px < obj.x + obj.width and obj.y <= py < obj.y + obj.height:
                 return obj
@@ -445,6 +453,8 @@ class MapCanvas(QWidget):
         if mock_layers:
             base, detail = _with_mockup(base, mock_layers.get(doc.base)), _with_mockup(detail, mock_layers.get(doc.detail))
         letters = cw >= 22 and ch >= 16
+        skull_size = round(min(cw, ch) * 0.75)
+        skull = emoji_pixmap(SKULL, skull_size) if skull_size >= 7 else None   # on cells flagged as monster spawns
         p.setBrush(Qt.NoBrush)   # drawRect below must only outline (objects may have left a brush set)
         if letters:
             font = QFont(self.font())
@@ -469,9 +479,11 @@ class MapCanvas(QWidget):
                     p.fillRect(rect, light)
                     p.setPen(QPen(border, 1, Qt.DashLine))
                 p.drawRect(rect.adjusted(1, 1, -2, -2))
-                if letters:
+                if letters and value & ~MONSTER_SPAWN:
                     p.setPen(QColor('white'))
-                    p.drawText(rect.adjusted(3, 1, 0, 0), Qt.AlignLeft | Qt.AlignTop, flag_letters(value))
+                    p.drawText(rect.adjusted(3, 1, 0, 0), Qt.AlignLeft | Qt.AlignTop, flag_letters(value & ~MONSTER_SPAWN))
+                if skull is not None and value & MONSTER_SPAWN:
+                    p.drawPixmap(rect.left() + (cw - skull_size) // 2, rect.top() + (ch - skull_size) // 2, skull)
 
     def _paint_objects(self, p: QPainter, layer, clip: QRectF, mockup=()) -> None:
         font = QFont(self.font())
@@ -499,6 +511,9 @@ class MapCanvas(QWidget):
                                 max(rect.width(), 190), around=rect)
                 else:
                     self._label(p, obj.name or obj.type, rect.topLeft() + QPointF(3, 2), color, rect.width())
+            elif is_monster_spawn(obj):   # a skull; its type needs no label
+                p.drawPixmap(rect.topLeft(), emoji_pixmap(SKULL, round(rect.width())))
+                self._label(p, obj.name, QPointF(rect.right() + 2, rect.top() + rect.height() / 2 - 8), color, 1e9)
             else:
                 p.setPen(QPen(QColor('white'), 1.5))
                 p.setBrush(color)

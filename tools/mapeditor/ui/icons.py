@@ -1,6 +1,8 @@
 """Toolbar and panel icons, drawn with QPainter so the editor needs no image files.
 
 icon('brush') returns a cached QIcon. Each painter draws on a 32x32 canvas, and Qt scales it.
+A few icons are emoji ('fill' 🪣, 'skull' 💀), drawn with the system's colour emoji font; without
+one, they fall back to a drawing. emoji_pixmap() gives the same emoji for drawing on the map.
 """
 from __future__ import annotations
 
@@ -8,11 +10,77 @@ from functools import lru_cache
 from math import cos, pi, sin
 
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PyQt5.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
 FG = QColor('#d7dae0')
 ACCENT = QColor('#4fc3f7')
 RED = QColor('#ff5252')
+
+SKULL = '💀'
+BUCKET = '🪣'
+_EMOJI_FAMILIES = ('Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', 'Twemoji', 'EmojiOne Color', 'JoyPixels')
+
+
+@lru_cache(maxsize=None)
+def emoji_family() -> str | None:
+    """The colour emoji font to draw with, or None if the system has none."""
+    families = set(QFontDatabase().families())
+    return next((f for f in _EMOJI_FAMILIES if f in families), None)
+
+
+@lru_cache(maxsize=None)
+def _emoji_image(text: str) -> QImage | None:
+    """`text` drawn large with the emoji font, cropped to the glyph itself (fonts leave room around it,
+    and not the same on every side). None without an emoji font."""
+    family = emoji_family()
+    if family is None:
+        return None
+    size = 160
+    img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    font = QFont(family)
+    font.setPixelSize(100)
+    p.setFont(font)
+    p.setPen(FG)
+    p.drawText(QRectF(0, 0, size, size), Qt.AlignCenter, text)
+    p.end()
+    bits = img.constBits()
+    bits.setsize(img.byteCount())
+    data, stride = bytes(bits), img.bytesPerLine()
+    rows = [y for y in range(size) if any(data[y * stride + 3:y * stride + size * 4:4])]   # alpha bytes
+    cols = [x for x in range(size) if any(data[y * stride + x * 4 + 3] for y in rows)] if rows else []
+    if not cols:
+        return None
+    return img.copy(cols[0], rows[0], cols[-1] - cols[0] + 1, rows[-1] - rows[0] + 1)
+
+
+@lru_cache(maxsize=256)
+def emoji_pixmap(text: str, size: int) -> QPixmap:
+    """`text` (one emoji) filling a size x size square, centred, transparent around it. Without an emoji
+    font, a drawing of it. Cached: the map draws many."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    img = _emoji_image(text)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    if img is not None:
+        img = img.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p.drawImage((size - img.width()) // 2, (size - img.height()) // 2, img)
+    else:
+        p.scale(size / 32, size / 32)
+        _EMOJI_FALLBACKS.get(text, _star)(p)
+    p.end()
+    return pm
+
+
+def _emoji(text: str):
+    """A painter for the 32x32 icon canvas that draws an emoji, as big as the other icons."""
+    def paint(p):
+        rect = QRectF(3, 3, 26, 26)
+        pm = emoji_pixmap(text, max(1, round(rect.width() * p.transform().m11())))   # at the icon's real size
+        p.drawPixmap(rect, pm, QRectF(pm.rect()))
+    return paint
 
 
 def _pen(width: float = 2.4, color: QColor = FG) -> QPen:
@@ -282,8 +350,24 @@ def _star(p):
     p.drawPolygon(_poly(*pts))
 
 
+def _skull(p):
+    """Drawn skull, for systems without a colour emoji font."""
+    p.setPen(_pen(1.6, QColor('#1e1f22'))); p.setBrush(QColor('#eceff1'))
+    head = QPainterPath(); head.addEllipse(QRectF(5, 3, 22, 20)); head.addRoundedRect(QRectF(10, 18, 12, 10), 2, 2)
+    p.drawPath(head.simplified())
+    p.setPen(Qt.NoPen); p.setBrush(QColor('#1e1f22'))
+    p.drawEllipse(QPointF(11.5, 13), 3.4, 3.8); p.drawEllipse(QPointF(20.5, 13), 3.4, 3.8)
+    p.drawPolygon(_poly((16, 17), (14, 21), (18, 21)))
+    p.setPen(_pen(1.4, QColor('#1e1f22')))
+    for x in (14, 18):
+        p.drawLine(QPointF(x, 24), QPointF(x, 28))
+
+
+_EMOJI_FALLBACKS = {BUCKET: _fill, SKULL: _skull}
+
 _PAINTERS = {
-    'select': _select, 'brush': _brush, 'eraser': _eraser, 'fill': _fill, 'rect': _rect, 'point': _point,
+    'select': _select, 'brush': _brush, 'eraser': _eraser, 'fill': _emoji(BUCKET), 'skull': _emoji(SKULL),
+    'rect': _rect, 'point': _point,
     'picker': _picker, 'eye': _eye, 'eye_off': lambda p: _eye(p, True), 'lock': _lock,
     'unlock': lambda p: _lock(p, True), 'add': _plus, 'remove': _minus, 'up': lambda p: _arrow(p, True),
     'down': lambda p: _arrow(p, False), 'duplicate': _duplicate, 'play': _play, 'film': _film, 'grid': _grid,
@@ -319,4 +403,4 @@ def names() -> list[str]:
     return sorted(_PAINTERS)
 
 
-__all__ = ['icon', 'pixmap', 'names']
+__all__ = ['icon', 'pixmap', 'names', 'emoji_pixmap', 'emoji_family', 'SKULL', 'BUCKET']

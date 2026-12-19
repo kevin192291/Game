@@ -1,9 +1,11 @@
+import re
 import unittest
+from pathlib import Path
 
 from mapeditor.model import EMPTY_TILE, Frame, GridLayer, LayerKind, MapDocument, Stamp, frame_at
 from mapeditor.model.cpp import level_snippet, parse_tile_names, used_pairs
 from mapeditor.model.edits import flood_changes, line, rect_changes, stamp_changes
-from mapeditor.model.flags import FLAGS, describe, flag_letters, primary_flag
+from mapeditor.model.flags import FLAGS, MONSTER_SPAWN, describe, flag_letters, primary_flag
 
 
 class FrameTests(unittest.TestCase):
@@ -88,13 +90,22 @@ class DocumentTests(unittest.TestCase):
 class FlagTests(unittest.TestCase):
     def test_flags_match_tileflags_hpp(self):
         self.assertEqual([(f.cpp_name, f.mask) for f in FLAGS],
-                         [('TILE_SOLID', 1), ('TILE_WATER', 2), ('TILE_DAMAGE', 4), ('TILE_INTERACTIVE', 8), ('TILE_SLOW', 16)])
+                         [('TILE_SOLID', 1), ('TILE_WATER', 2), ('TILE_DAMAGE', 4), ('TILE_INTERACTIVE', 8), ('TILE_SLOW', 16),
+                          ('TILE_MONSTER_SPAWN', 32)])
+        header = Path(__file__).resolve().parents[3] / 'src' / 'TileFlags.hpp'
+        if header.is_file():   # the game's own list, so the two can't drift apart
+            found = {name: 1 << int(bit) for name, bit in re.findall(r'(TILE_\w+)\s*=\s*1\s*<<\s*(\d+)', header.read_text())}
+            self.assertEqual(found, {f.cpp_name: f.mask for f in FLAGS})
 
     def test_describe(self):
         self.assertEqual(describe(0), 'None')
         self.assertEqual(describe(1 | 4), 'Solid + Damage')
         self.assertEqual(flag_letters(3), 'SW')
         self.assertEqual(primary_flag(2 | 4).label, 'Damage')   # damage outranks water for colouring
+        self.assertEqual(describe(MONSTER_SPAWN), 'Monster spawn')
+        self.assertEqual(flag_letters(1 | MONSTER_SPAWN), 'S💀')
+        self.assertEqual(primary_flag(1 | MONSTER_SPAWN).label, 'Solid')   # a spawn never hides a cell's collision colour
+        self.assertEqual(primary_flag(MONSTER_SPAWN).label, 'Monster spawn')
 
 
 class CppTests(unittest.TestCase):

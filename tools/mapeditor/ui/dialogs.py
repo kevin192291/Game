@@ -332,6 +332,7 @@ class CppExportDialog(QDialog):
 SHORTCUTS = [
     ('Tools', [('S', 'Select / move objects'), ('B', 'Brush'), ('E', 'Eraser'), ('F', 'Bucket fill'),
                ('R', 'Rectangle (fill, or draw a zone on Objects)'), ('P', 'Point (Objects)'),
+               ('K', 'Monster spawn: a 💀 point exactly where you click (Objects), or flag cells (Collision)'),
                ('D', 'Door: drag over a doorway, then click where its door back goes. Click a door to change it'),
                ('I', 'Picker'), ('Right-click', 'Pick the tile / flags under the cursor')]),
     ('View', [('Ctrl + wheel', 'Zoom at the cursor'), ('Ctrl + = / Ctrl + -', 'Zoom in / out'), ('Ctrl + 0', 'Zoom to fit'),

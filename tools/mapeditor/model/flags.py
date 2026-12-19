@@ -23,13 +23,17 @@ FLAGS: tuple[CollisionFlag, ...] = (
     CollisionFlag(2, 'Damage', 'TILE_DAMAGE', 'D', '#ff9800'),
     CollisionFlag(3, 'Interactive', 'TILE_INTERACTIVE', 'I', '#ffd54f'),
     CollisionFlag(4, 'Slow', 'TILE_SLOW', 'L', '#66bb6a'),
+    # Not collision: marks a cell where the game can spawn monsters. Drawn as a skull on the map.
+    CollisionFlag(5, 'Monster spawn', 'TILE_MONSTER_SPAWN', '💀', '#e040fb'),
 )
+
+MONSTER_SPAWN = FLAGS[5].mask
 
 # The game stores flags in a std::uint8_t.
 MAX_FLAGS_VALUE = 255
 
 # A cell with several flags is coloured by the first of these that it has.
-_OVERLAY_ORDER = (0, 2, 1, 4, 3)
+_OVERLAY_ORDER = (0, 2, 1, 4, 3, 5)
 
 
 def primary_flag(value: int) -> CollisionFlag | None:

@@ -132,7 +132,7 @@ struct MapObject
 {
     int id;                                 // 1 or more, unique in the map
     std::optional<std::string> name;        // default ""
-    std::optional<std::string> type;        // default ""; free text, such as "door", "spawn", "trigger"
+    std::optional<std::string> type;        // default ""; free text, such as "door", "spawn", "monster_spawn"
     int x;                                  // pixels from the map's left edge to the object's left edge
     int y;                                  // pixels from the map's top edge to the object's top edge
     std::optional<int> width;               // default 0, in pixels
@@ -146,7 +146,8 @@ The fields decide what an object is:
 
 - **Tile object:** `tile` is set. The editor draws that tile at (x, y), animated if the tile has an animation.
 - **Zone:** no `tile`, and a non-zero size. A rectangle, used for doors, warps and triggers.
-- **Point:** no `tile`, and a size of 0 x 0. Used for spawn points.
+- **Point:** no `tile`, and a size of 0 x 0. Used for spawn points. A point with `"type": "monster_spawn"` is a
+  place where a monster appears; the editor's Monster spawn tool (💀) places these at the exact pixel clicked.
 
 In `properties`, a number with a decimal point is a `double` and stays one when the editor saves it (`1.0` is
 written as `1.0`); a number without one is an `int`. Property values can't be objects, arrays or `null`.
@@ -188,12 +189,16 @@ enum TileFlags : std::uint8_t
     TILE_WATER      = 1 << 1,
     TILE_DAMAGE     = 1 << 2,
     TILE_INTERACTIVE = 1 << 3,
-    TILE_SLOW       = 1 << 4
+    TILE_SLOW       = 1 << 4,
+    TILE_MONSTER_SPAWN = 1 << 5   // not collision: a cell where monsters can spawn
 };
 ```
 
 This is `src/TileFlags.hpp`. A `Flags` value is these bits added together: 3 is `TILE_SOLID | TILE_WATER`.
-Flags are a `std::uint8_t` in the game too, so the largest value is 255; bits 5 to 7 have no meaning yet.
+Flags are a `std::uint8_t` in the game too, so the largest value is 255; bits 6 and 7 have no meaning yet.
+
+`TILE_MONSTER_SPAWN` doesn't block or slow anything. It marks whole cells where the game can spawn monsters, as
+opposed to a `monster_spawn` point object, which marks one exact spot. The editor draws a 💀 in each such cell.
 
 A cell's collision in the game is three values joined with bitwise OR:
 

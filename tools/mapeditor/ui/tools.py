@@ -16,7 +16,8 @@ The toolbar disables tools that don't apply to the active layer.
     Fill (F)      bucket fill            bucket fill        -
     Rect (R)      fill a rectangle       fill a rectangle   draw a zone (doors, triggers)
     Point (P)     -                      -                  place a point (spawns)
-    Door (D)      (switches to Objects)  (switches)         draw a door zone, then pick where it leads
+    Monster (K)   (switches to Objects)  flag monster-spawn cells   place a 💀 monster spawn point, never snapped
+    Door (D)    (switches to Objects)  (switches)         draw a door zone, then pick where it leads
     Picker (I)    pick a tile            pick flags         pick a tile object's tile
     Paste         put copied cells down, on every layer they were copied from (Edit > Paste, Ctrl+V)
 """
@@ -32,9 +33,10 @@ from ..model import EMPTY_TILE, LayerKind, MapObject
 from ..model.clip import clamp_rect, matching_layer, missing_layers, paste_changes
 from ..model.doors import clamp_zone
 from ..model.edits import flood_changes, line, normalized, rect_changes, stamp_changes
-from ..model.flags import describe
+from ..model.flags import FLAGS, MONSTER_SPAWN, describe
 from . import theme
 from .commands import AddObjectsCommand, ChangeObjectCommand, EditCellsCommand, GroupCommand, RemoveObjectsCommand
+from .icons import SKULL, emoji_pixmap
 
 GRID_KINDS = frozenset({LayerKind.BASE, LayerKind.DETAIL, LayerKind.TILES, LayerKind.COLLISION})
 OBJECT_KINDS = frozenset({LayerKind.OBJECTS})
@@ -594,6 +596,99 @@ class PointTool(Tool):
         p.drawEllipse(c, 7, 7)
 
 
+MONSTER_SPAWN_TYPE = 'monster_spawn'
+
+
+def is_monster_spawn(obj: MapObject) -> bool:
+    return obj.shape == 'point' and obj.type == MONSTER_SPAWN_TYPE
+
+
+class MonsterSpawnTool(Tool):
+    """💀 On Objects: a monster spawn point exactly where you click, never snapped to the grid.
+    On Collision: flags whole cells as monster spawns (TILE_MONSTER_SPAWN), one click or a drag."""
+    key, label, shortcut, icon = 'monster', 'Monster spawn', 'K', 'skull'
+    kinds = OBJECT_KINDS | {LayerKind.COLLISION}
+    switches_to = LayerKind.OBJECTS
+    hints = {'objects': 'Click to place a monster spawn exactly where you click (never snapped to the grid). '
+                        'On the Collision layer, this tool flags whole cells instead.',
+             LayerKind.COLLISION: 'Click or drag to flag cells as monster spawns. Start on a flagged cell to unflag '
+                                  'cells instead. On the Objects layer, this tool places a spawn point anywhere.'}
+
+    def __init__(self, session, canvas) -> None:
+        super().__init__(session, canvas)
+        self.stroke: _Stroke | None = None
+        self.adding = True   # the stroke flags cells (True) or unflags them (False)
+        self.last = (0, 0)
+
+    def _flagged(self, x: int, y: int) -> bool:
+        doc = self.doc
+        return doc.in_bounds(x, y) and bool(self.layer.data[doc.index(x, y)] & MONSTER_SPAWN)
+
+    def _cell_value(self, x: int, y: int, adding: bool) -> dict[int, int]:
+        doc = self.doc
+        if not doc.in_bounds(x, y):
+            return {}
+        i = doc.index(x, y)
+        value = self.layer.data[i]
+        return {i: value | MONSTER_SPAWN if adding else value & ~MONSTER_SPAWN}
+
+    # --- Collision: flag cells ------------------------------------------------------------------
+    def press(self, e: MapEvent) -> None:
+        if not self.layer.is_grid or not self.session.editable(self.layer):
+            return
+        self.adding = not self._flagged(e.cx, e.cy)
+        self.stroke = _Stroke(self.session, self.layer)
+        self.last = (e.cx, e.cy)
+        self.stroke.set(self._cell_value(e.cx, e.cy, self.adding))
+
+    def drag(self, e: MapEvent) -> None:
+        if self.stroke is None:
+            return
+        for x, y in line(*self.last, e.cx, e.cy)[1:]:
+            self.stroke.set(self._cell_value(x, y, self.adding))
+        self.last = (e.cx, e.cy)
+
+    def release(self, e: MapEvent) -> None:
+        if self.stroke is not None:
+            self.stroke.commit('Flag monster spawns' if self.adding else 'Unflag monster spawns')
+            self.stroke = None
+        elif e is not None and not self.layer.is_grid:
+            self._place(e)
+
+    def cancel(self) -> None:
+        if self.stroke is not None:
+            self.stroke.commit('Flag monster spawns' if self.adding else 'Unflag monster spawns')
+            self.stroke = None
+
+    def preview_cells(self) -> dict[int, int] | None:
+        e = self.canvas.hover
+        if e is None:
+            return None
+        adding = self.adding if self.stroke is not None else not self._flagged(e.cx, e.cy)
+        return self._cell_value(e.cx, e.cy, adding) or None
+
+    # --- Objects: a free spawn point ------------------------------------------------------------
+    def _place(self, e: MapEvent) -> None:
+        if not self.session.editable(self.layer):
+            return
+        obj = MapObject(id=self.doc.take_object_id(), x=round(e.px), y=round(e.py), type=MONSTER_SPAWN_TYPE)
+        self.session.push(AddObjectsCommand(self.session, self.layer, [obj], 'Add monster spawn'))
+
+    def paint(self, p: QPainter) -> None:
+        e = self.canvas.hover
+        if e is None:
+            return
+        if self.layer.is_grid:
+            if self.doc.in_bounds(e.cx, e.cy):
+                _outline(p, self.canvas.cell_rect(e.cx, e.cy), FLAGS[5].color)
+            return
+        size = self.canvas.monster_marker_size()
+        c = self.canvas.map_point(round(e.px), round(e.py))
+        p.setOpacity(0.6)
+        p.drawPixmap(round(c.x() - size / 2), round(c.y() - size / 2), emoji_pixmap(SKULL, size))
+        p.setOpacity(1.0)
+
+
 @dataclass(frozen=True)
 class NeighbourPick:
     """What a click on a greyed-out neighbouring map picks (PickerTool.neighbour_pick)."""
@@ -819,11 +914,12 @@ class PasteTool(Tool):
             self._stamp_outline(p, e.cx, e.cy, clip.width, clip.height)
 
 
-ALL_TOOLS = (SelectTool, BrushTool, EraserTool, FillTool, RectTool, PointTool, DoorTool, PickerTool)
+ALL_TOOLS = (SelectTool, BrushTool, EraserTool, FillTool, RectTool, PointTool, MonsterSpawnTool, DoorTool, PickerTool)
 
 
 def floor_div(value: float, size: int) -> int:
     return math.floor(value / size)
 
 
-__all__ = ['MapEvent', 'Tool', 'ALL_TOOLS', 'NeighbourPick', 'PasteTool', 'PickerTool', 'floor_div']
+__all__ = ['MapEvent', 'Tool', 'ALL_TOOLS', 'MONSTER_SPAWN_TYPE', 'NeighbourPick', 'PasteTool', 'PickerTool',
+           'floor_div', 'is_monster_spawn']

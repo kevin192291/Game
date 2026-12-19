@@ -5,7 +5,8 @@ from __future__ import annotations
 from PyQt5.QtGui import QColor, QIcon, QPixmap
 from PyQt5.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from ..model.flags import FLAGS, describe
+from ..model.flags import FLAGS, MONSTER_SPAWN, describe
+from .icons import SKULL, emoji_pixmap
 
 
 def _swatch(color: str) -> QIcon:
@@ -23,7 +24,7 @@ class CollisionPanel(QWidget):
         self.boxes = []
         for flag in FLAGS:
             box = QCheckBox(f'{flag.label}   ({flag.cpp_name})')
-            box.setIcon(_swatch(flag.color))
+            box.setIcon(QIcon(emoji_pixmap(SKULL, 16)) if flag.mask == MONSTER_SPAWN else _swatch(flag.color))
             box.toggled.connect(self._changed)
             layout.addWidget(box)
             self.boxes.append(box)

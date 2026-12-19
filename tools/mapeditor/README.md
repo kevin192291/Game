@@ -13,7 +13,7 @@ It reopens the last project with the maps you had open. Press **F1** in the edit
 | **Base** (fixed, always bottom) | yes | ground tiles |
 | **Detail** (fixed, always just above Base) | yes | things on the ground: flowers, rocks, signs, fences. Where a tile is see-through, the Base tile under it shows. Its tiles' collision counts, like Base's |
 | custom tile layers (any number) | yes | decoration, walls; put one above Objects to draw over the player (roofs, tree tops) |
-| **Objects** (fixed) | no | free-positioned tile sprites, **zones** (rectangles: doors, triggers) and **points** (spawns), each with a name, a type and typed custom properties |
+| **Objects** (fixed) | no | free-positioned tile sprites, **zones** (rectangles: doors, triggers) and **points** (spawns, 💀 monster spawns), each with a name, a type and typed custom properties |
 | **Collision** (fixed, always top) | yes | `TileFlags.hpp` bits per cell, shown as a coloured overlay, not drawn by the game. Adds to the collision tiles have of their own (see [Tile collision and animations](#tile-collision-and-animations)) |
 
 ## Projects, tabs and the World
@@ -149,6 +149,19 @@ Zones drawn partly off the map are trimmed to it. Cancelling leaves nothing behi
 Renaming a map file is not handled: doors that lead to it by its old name show up as broken in Check Doors, where
 you can point them at the new name.
 
+## Monster spawns
+
+The **Monster spawn** tool (💀 on the toolbar, `K`) marks where monsters appear, in two ways:
+
+- **On the Objects layer**, a click places a monster spawn point exactly where you click. It is never snapped to
+  the grid, whatever **Snap Objects to Grid** says. It's drawn as a 💀; move it with the Select tool, and give it a
+  name in the Properties panel if the game needs one (for example, which monster). Picking the tool from a tile
+  layer switches to Objects. In the file it's a point object with `"type": "monster_spawn"`.
+- **On the Collision layer**, a click or a drag flags whole cells as monster spawns (`TILE_MONSTER_SPAWN`, bit
+  5). Each flagged cell shows a 💀. A stroke that starts on a flagged cell unflags cells instead. The flag sits next
+  to the collision flags and doesn't block anything; the Collision panel's **Monster spawn** box lets the Brush,
+  Fill and Rectangle tools paint it too, and the Eraser clears it with the cell's other flags.
+
 ## Copying cells between maps
 
 1. Pick the **Select** tool (`S`) with a tile layer, Base, Detail or Collision active, and drag over the cells to
@@ -173,7 +186,8 @@ gets them, including maps you make later.
 
 **Right-click a tile in the Tileset panel** for its menu:
 
-- **Solid, Water, Damage, Interactive, Slow** turn that flag on or off for the tile. **No collision** clears them.
+- **Solid, Water, Damage, Interactive, Slow, Monster spawn** turn that flag on or off for the tile. **No collision**
+  clears them.
 - **Create animation of tile N...** (or **Edit**) opens the animation editor for it.
 
 To change many tiles at once, drag over them in the tileset to select them, then right-click one of the selected
@@ -181,8 +195,8 @@ tiles: the collision items change every selected tile. Right-clicking a tile out
 that tile.
 
 In the Tileset panel, tiles with collision are tinted in their flag's colour and show the flags' letters (`S`
-Solid, `W` Water, `D` Damage, `I` Interactive, `L` Slow). The collision button next to the zoom box hides or
-shows that. Hovering a tile shows its collision and animation.
+Solid, `W` Water, `D` Damage, `I` Interactive, `L` Slow, `💀` Monster spawn). The collision button next to the
+zoom box hides or shows that. Hovering a tile shows its collision and animation.
 
 On the map, a cell's collision is the collision of its **Base and Detail tiles** plus whatever is painted on the
 Collision layer. A rock on the Detail layer whose tile is Solid blocks the player, whatever grass is under it.
@@ -318,11 +332,11 @@ mapeditor/
                       maps, keeping door pairs in step, world.json positions, deleting maps
     world_view.py     the World tab (the grid, moving maps between cells, new map in a cell)
     project_panel.py  the Project panel
-    tools.py          Select, Brush, Eraser, Fill, Rectangle, Point, Door, Picker, Paste
+    tools.py          Select, Brush, Eraser, Fill, Rectangle, Point, Monster spawn, Door, Picker, Paste
     map_canvas.py     drawing (layers, animation, markers, overlay) + mouse/zoom/pan
     main_window.py    menus, toolbars, docks, files, settings
     tileset_panel.py  layers_panel.py  properties_panel.py  collision_panel.py
-    animation_dialog.py  door_dialog.py  dialogs.py  icons.py (drawn in code)  theme.py
+    animation_dialog.py  door_dialog.py  dialogs.py  icons.py (drawn in code, or emoji: 🪣 💀)  theme.py
   tests/              python3 -m unittest discover -s mapeditor/tests -t .   (run from tools/)
 ```
 
@@ -379,7 +393,7 @@ file couldn't be written.
 ```
 
 `flags` are the `TileFlags.hpp` bits, as in the Collision layer: 1 Solid, 2 Water, 4 Damage, 8 Interactive, 16 Slow,
-added together. Only tiles with flags are listed, one per line. `animations` uses the same layout as a map's.
+32 Monster spawn, added together. Only tiles with flags are listed, one per line. `animations` uses the same layout as a map's.
 
 The game's `MapLoader::load()` reads it after the map: it looks for the map's tileset path plus `.tiles.json`
 (`assets/tileset.png.tiles.json`), adds each tile's flags to every cell whose Base or Detail tile it is, and uses the file's
